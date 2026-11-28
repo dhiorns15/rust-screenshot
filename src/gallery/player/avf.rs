@@ -1,19 +1,702 @@
-//! Playing recordings on macOS, through AVFoundation: `AVAssetReader` decodes frames to RGBA with
-//! real seeking, and `AVPlayer` plays the sound of the same file, kept to the player's clock. Not
-//! there yet, so an MP4 says it can't be played on macOS; GIFs are RSnip's own, and play. P5 fills
-//! it in.
+//! Playing recordings on macOS through AVFoundation, from any thread and without a run loop. An
+//! `AVAssetReader` decodes the picture to BGRA at the size it's shown at (the decoder scales it,
+//! as Media Foundation's does on Windows), from the keyframe before where it's asked to start.
+//! The sound is decoded by a reader of its own and played through `AVAudioEngine` from a moment
+//! set ahead, so it starts in step with the picture. (`AVPlayer` would play the file itself, but
+//! AVFoundation has it on the main thread only, which the library's decoders and the tests aren't
+//! on.) WebMs, which RSnip records on Linux, AVFoundation can't read.
 
+use std::collections::VecDeque;
 use std::path::Path;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{Sink, Sound};
+use block2::RcBlock;
+use eframe::egui::{Color32, ColorImage};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::AllocAnyThread;
+use objc2_av_foundation::{AVAssetReader, AVAssetReaderStatus, AVAssetReaderTrackOutput, AVAssetTrack, AVMediaType, AVMediaTypeAudio, AVMediaTypeVideo, AVURLAsset};
+use objc2_avf_audio::{
+    AVAudioEngine, AVAudioFormat, AVAudioPCMBuffer, AVAudioPlayerNode, AVAudioTime, AVFormatIDKey, AVLinearPCMBitDepthKey, AVLinearPCMIsBigEndianKey, AVLinearPCMIsFloatKey, AVLinearPCMIsNonInterleaved,
+    AVNumberOfChannelsKey, AVSampleRateKey,
+};
+use objc2_core_audio_types::kAudioFormatLinearPCM;
+use objc2_core_foundation::CFString;
+use objc2_core_media::{kCMTimePositiveInfinity, CMClock, CMSampleBuffer, CMTime, CMTimeFlags, CMTimeRange};
+use objc2_core_video::{
+    kCVPixelBufferHeightKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
+    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL};
+
+use super::{fit, Frame, Kind, Sink, Sound};
+use crate::mp4::Movie;
+
+/// Why a WebM doesn't play: AVFoundation has no decoder for them.
+pub const WEBM: &str = "WebM recordings can't be played on macOS";
+
+/// How long AVFoundation is given to open a file.
+const OPENING: Duration = Duration::from_secs(10);
 
 /// Decodes `path` from `from`, frames no bigger than `max`, into `sink`; why not, if it can't.
-pub fn decode(_path: &Path, _from: Duration, _max: (u32, u32), _sink: &Sink) -> Result<(), String> {
-    Err("Playing recordings isn't available on macOS yet".into())
+pub fn decode(path: &Path, from: Duration, max: (u32, u32), sink: &Sink) -> Result<(), String> {
+    if Kind::of(path) == Some(Kind::WebM) {
+        return Err(WEBM.into());
+    }
+    unsafe { read(path, from, max, sink) }.map_err(|e| format!("Couldn't play it: {e}"))
 }
 
-/// Plays `path`'s sound from `from` (see `player::StartSound`): none yet.
-pub fn sound(_path: &Path, _from: Duration, _due: Instant) -> Option<Sound> {
-    None
+unsafe fn read(path: &Path, from: Duration, max: (u32, u32), sink: &Sink) -> Result<(), String> {
+    let (asset, video) = open(path, AVMediaTypeVideo)?;
+    let video = video.ok_or("it has no picture")?;
+    let natural = video.naturalSize();
+    let (width, height) = fit((natural.width.round() as u32, natural.height.round() as u32), max);
+    let output = picture_output(&video, (width, height));
+    let reader = reader(&asset, &output, from)?;
+    // The reader starts with the frame on screen at `from`, timed `from`. Were it to start with
+    // ones before, each up to `from` is kept until the next shows it isn't the one on screen.
+    let mut held: Option<(Duration, Retained<CMSampleBuffer>)> = None;
+    let send = |at: Duration, sample: &CMSampleBuffer| match picture(sample) {
+        Some(image) => sink.send(Frame { at, image }),
+        None => true,
+    };
+    loop {
+        if sink.stopped() {
+            reader.cancelReading();
+            return Ok(());
+        }
+        let Some(sample) = output.copyNextSampleBuffer() else { break };
+        let Some(at) = time(sample.presentation_time_stamp()) else { continue };
+        if sample.num_samples() == 0 {
+            continue;
+        }
+        if at <= from {
+            held = Some((at, sample));
+            continue;
+        }
+        let sent = match held.take() {
+            Some((then, before)) => send(then, &before) && send(at, &sample),
+            None => send(at, &sample),
+        };
+        if !sent {
+            reader.cancelReading();
+            return Ok(());
+        }
+    }
+    match reader.status() {
+        AVAssetReaderStatus::Failed => Err(failure(&reader)),
+        _ => {
+            // Played from within its last frame, that frame is the one on screen.
+            if let Some((at, sample)) = held {
+                send(at, &sample);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// What reads `video` as BGRA frames, scaled by the decoder to `width` × `height`.
+unsafe fn picture_output(video: &AVAssetTrack, (width, height): (u32, u32)) -> Retained<AVAssetReaderTrackOutput> {
+    let (format, w, h) = (NSNumber::new_u32(kCVPixelFormatType_32BGRA), NSNumber::new_u32(width), NSNumber::new_u32(height));
+    let settings = dict(&[(cf(kCVPixelBufferPixelFormatTypeKey), any(&*format)), (cf(kCVPixelBufferWidthKey), any(&*w)), (cf(kCVPixelBufferHeightKey), any(&*h))]);
+    let output = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(video, Some(&settings));
+    // The decoder's own buffers, not copies: each is converted and let go before the next.
+    output.setAlwaysCopiesSampleData(false);
+    output
+}
+
+/// The file at `path`, and its first track of `kind` (video or sound) if it has one. An error if
+/// AVFoundation can't open it.
+unsafe fn open(path: &Path, kind: Option<&'static AVMediaType>) -> Result<(Retained<AVURLAsset>, Option<Retained<AVAssetTrack>>), String> {
+    // AVFoundation says only that it "cannot open" a file that isn't there.
+    std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let url = NSURL::from_file_path(path).ok_or_else(|| format!("{} isn't a file's path", path.display()))?;
+    let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+    let (tx, rx) = channel();
+    let handler = RcBlock::new(move |tracks: *mut NSArray<AVAssetTrack>, error: *mut NSError| {
+        let found = match (tracks.as_ref(), error.as_ref()) {
+            (Some(tracks), _) => Ok(Anywhere(tracks.firstObject())),
+            (None, e) => Err(e.map_or_else(|| "AVFoundation didn't say why".into(), describe)),
+        };
+        let _ = tx.send(found);
+    });
+    asset.loadTracksWithMediaType_completionHandler(key(kind), &handler);
+    let track = rx.recv_timeout(OPENING).map_err(|_| "AVFoundation didn't open it".to_string())??;
+    Ok((asset, track.0))
+}
+
+/// An AVFoundation object handed over from the queue it was made on: they're safe to use from any
+/// thread, one at a time.
+struct Anywhere<T>(T);
+
+unsafe impl<T> Send for Anywhere<T> {}
+
+/// A reader of `asset` started on `output`, from the keyframe at or before `from`.
+unsafe fn reader(asset: &AVURLAsset, output: &AVAssetReaderTrackOutput, from: Duration) -> Result<Retained<AVAssetReader>, String> {
+    let reader = AVAssetReader::assetReaderWithAsset_error(asset).map_err(|e| describe(&e))?;
+    if !reader.canAddOutput(output) {
+        return Err("AVFoundation can't decode it".into());
+    }
+    reader.addOutput(output);
+    if !from.is_zero() {
+        reader.setTimeRange(CMTimeRange { start: CMTime::new(from.as_micros() as i64, 1_000_000), duration: kCMTimePositiveInfinity });
+    }
+    if !reader.startReading() {
+        return Err(failure(&reader));
+    }
+    Ok(reader)
+}
+
+/// A time AVFoundation gives as a duration from the start; none if it isn't one.
+fn time(t: CMTime) -> Option<Duration> {
+    let numeric = t.flags.contains(CMTimeFlags::Valid) && !t.flags.intersects(CMTimeFlags::ImpliedValueFlagsMask) && t.timescale > 0;
+    numeric.then(|| Duration::from_nanos((t.value.max(0) as i128 * 1_000_000_000 / t.timescale as i128) as u64))
+}
+
+/// A decoded BGRA frame as egui's; none if it has no picture.
+unsafe fn picture(sample: &CMSampleBuffer) -> Option<ColorImage> {
+    let buffer = sample.image_buffer()?;
+    if CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) != 0 {
+        return None;
+    }
+    let (width, height, stride) = (CVPixelBufferGetWidth(&buffer), CVPixelBufferGetHeight(&buffer), CVPixelBufferGetBytesPerRow(&buffer));
+    let base = CVPixelBufferGetBaseAddress(&buffer) as *const u8;
+    let image = (!base.is_null()).then(|| {
+        let mut pixels = Vec::with_capacity(width * height);
+        for y in 0..height {
+            let row = std::slice::from_raw_parts(base.add(y * stride), width * 4);
+            pixels.extend(row.chunks_exact(4).map(|bgra| Color32::from_rgb(bgra[2], bgra[1], bgra[0])));
+        }
+        ColorImage::new([width, height], pixels)
+    });
+    CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly);
+    image
+}
+
+/// Why a reader stopped.
+unsafe fn failure(reader: &AVAssetReader) -> String {
+    reader.error().map_or_else(|| "AVFoundation didn't say why".into(), |e| describe(&e))
+}
+
+/// Starts `path`'s sound playing from `from`, in step with a clock that's there at `due` (see
+/// `StartSound`), on a thread of its own; none if it has no sound track.
+pub fn sound(path: &Path, from: Duration, due: Instant) -> Option<Sound> {
+    // A WebM's sound can't be played here either (see `WEBM`): the picture says so.
+    if Kind::of(path) != Some(Kind::Mp4) || !Movie::open(path).is_ok_and(|m| m.has_sound()) {
+        return None;
+    }
+    let (stop, ready, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+    let (path, thread_stop, thread_ready, failing) = (path.to_owned(), stop.clone(), ready.clone(), failed.clone());
+    std::thread::spawn(move || {
+        if let Err(e) = unsafe { play(&path, from, due, &thread_stop, &thread_ready) } {
+            *failing.lock().unwrap() = Some(format!("Couldn't play the sound: {e}"));
+        }
+        // Played or not, there's nothing more to wait for.
+        thread_ready.store(true, Ordering::Relaxed);
+    });
+    Some(Sound::new(ready, Stop(stop)).failing(failed))
+}
+
+/// Stops the sound's thread when dropped (which it notices within a few milliseconds).
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The sound as it's played: 48 kHz stereo, as RSnip records it (the reader converts others).
+const RATE: u32 = 48_000;
+const CHANNELS: usize = 2;
+/// How much sound is queued ahead of what's playing.
+const AHEAD: Duration = Duration::from_millis(500);
+/// How far ahead the sound is set to start, so it's queued and the output ready by then.
+const LEAD: Duration = Duration::from_millis(40);
+/// How often the queue is topped up.
+const POLL: Duration = Duration::from_millis(10);
+
+/// Frames of sound in `d`.
+fn frames(d: Duration) -> i64 {
+    (d.as_nanos() * RATE as u128 / 1_000_000_000) as i64
+}
+
+/// Decodes the first sound track of `path` from `from` and plays it, until it ends or `stop` is
+/// set; sets `ready` once it's playing. What's late for `due` is left out. Returns how much sound
+/// was played.
+pub(super) unsafe fn play(path: &Path, from: Duration, due: Instant, stop: &AtomicBool, ready: &AtomicBool) -> Result<Duration, String> {
+    let (asset, track) = open(path, AVMediaTypeAudio)?;
+    let track = track.ok_or("it has none")?;
+    let (format_id, rate, channels, bits, yes, no) =
+        (NSNumber::new_u32(kAudioFormatLinearPCM), NSNumber::new_f64(RATE as f64), NSNumber::new_usize(CHANNELS), NSNumber::new_u32(32), NSNumber::new_bool(true), NSNumber::new_bool(false));
+    // Interleaved 32-bit float, at the rate and in the channels played.
+    let settings = dict(&[
+        (key(AVFormatIDKey), any(&*format_id)),
+        (key(AVSampleRateKey), any(&*rate)),
+        (key(AVNumberOfChannelsKey), any(&*channels)),
+        (key(AVLinearPCMBitDepthKey), any(&*bits)),
+        (key(AVLinearPCMIsFloatKey), any(&*yes)),
+        (key(AVLinearPCMIsNonInterleaved), any(&*no)),
+        (key(AVLinearPCMIsBigEndianKey), any(&*no)),
+    ]);
+    let output = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&track, Some(&settings));
+    let reader = reader(&asset, &output, from)?;
+    let mut sound = Decoded { output, reader, pending: VecDeque::new(), from: frames(from), ended: false };
+
+    let engine = AVAudioEngine::new();
+    let node = AVAudioPlayerNode::new();
+    engine.attachNode(&node);
+    let format = AVAudioFormat::initStandardFormatWithSampleRate_channels(AVAudioFormat::alloc(), RATE as f64, CHANNELS as u32).ok_or("its format wasn't taken")?;
+    engine.connect_to_format(&node, &engine.mainMixerNode(), Some(&format));
+    engine.prepare();
+    engine.startAndReturnError().map_err(|e| describe(&e))?;
+    let playing = Playing { engine, node };
+
+    sound.fill(frames(AHEAD))?;
+    // It's heard a moment from now, once it has passed through the output (Bluetooth's takes a
+    // while), leaving out what's late for `due` by then.
+    let latency = Duration::from_secs_f64(playing.node.outputPresentationLatency().clamp(0.0, 1.0));
+    let start = Instant::now() + LEAD + latency;
+    let host = CMClock::convert_host_time_to_system_units(CMClock::host_time_clock().time()) + AVAudioTime::hostTimeForSeconds(LEAD.as_secs_f64());
+    sound.skip(frames(start.saturating_duration_since(due)));
+    sound.fill(frames(AHEAD))?;
+    let mut queued = playing.queue(&format, &mut sound.pending)?;
+    playing.node.playAtTime(Some(&AVAudioTime::timeWithHostTime(host)));
+    while Instant::now() < start && !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    ready.store(true, Ordering::Relaxed);
+    while !stop.load(Ordering::Relaxed) {
+        let played = playing.played();
+        if !sound.ended && queued - played < frames(AHEAD) {
+            sound.fill(frames(AHEAD))?;
+            queued += playing.queue(&format, &mut sound.pending)?;
+        }
+        if sound.ended && sound.pending.is_empty() && played >= queued {
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    let played = playing.played().min(queued);
+    Ok(Duration::from_nanos((played as u128 * 1_000_000_000 / RATE as u128) as u64))
+}
+
+/// A sound track being decoded: what's decoded and not yet queued, as interleaved samples.
+struct Decoded {
+    output: Retained<AVAssetReaderTrackOutput>,
+    reader: Retained<AVAssetReader>,
+    pending: VecDeque<f32>,
+    /// Where the sound is to start, in frames; what comes before is left out.
+    from: i64,
+    ended: bool,
+}
+
+impl Decoded {
+    /// Decodes until `wanted` frames are pending, or the track ends.
+    unsafe fn fill(&mut self, wanted: i64) -> Result<(), String> {
+        while (self.pending.len() / CHANNELS) < wanted as usize && !self.ended {
+            let Some(sample) = self.output.copyNextSampleBuffer() else {
+                self.ended = true;
+                if self.reader.status() == AVAssetReaderStatus::Failed {
+                    return Err(failure(&self.reader));
+                }
+                break;
+            };
+            let (Some(at), Some(data)) = (time(sample.presentation_time_stamp()), sample.data_buffer()) else { continue };
+            let len = data.data_length();
+            let mut pcm = vec![0f32; len / 4];
+            if len == 0 || data.copy_data_bytes(0, pcm.len() * 4, NonNull::new_unchecked(pcm.as_mut_ptr().cast())) != 0 {
+                continue;
+            }
+            // A piece can begin before where it starts: that part isn't played.
+            let skip = (self.from - frames(at)).max(0) as usize * CHANNELS;
+            self.pending.extend(pcm.iter().skip(skip));
+        }
+        Ok(())
+    }
+
+    /// Leaves out the next `n` frames.
+    fn skip(&mut self, n: i64) {
+        let pending = (self.pending.len() / CHANNELS) as i64;
+        self.pending.drain(..n.min(pending) as usize * CHANNELS);
+        // What's not decoded yet is left out as it comes.
+        self.from += n;
+    }
+}
+
+/// The engine playing a sound, stopped when dropped.
+struct Playing {
+    engine: Retained<AVAudioEngine>,
+    node: Retained<AVAudioPlayerNode>,
+}
+
+impl Playing {
+    /// Queues all of `pending` to play, a tenth of a second a buffer; how many frames that was.
+    unsafe fn queue(&self, format: &AVAudioFormat, pending: &mut VecDeque<f32>) -> Result<i64, String> {
+        let mut queued = 0;
+        while pending.len() >= CHANNELS {
+            let n = (pending.len() / CHANNELS).min(RATE as usize / 10);
+            let buffer = AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(AVAudioPCMBuffer::alloc(), format, n as u32).ok_or("no memory for it")?;
+            let data = buffer.floatChannelData();
+            for c in 0..CHANNELS {
+                let channel = std::slice::from_raw_parts_mut((*data.add(c)).as_ptr(), n);
+                for (i, s) in channel.iter_mut().enumerate() {
+                    *s = pending[i * CHANNELS + c];
+                }
+            }
+            pending.drain(..n * CHANNELS);
+            buffer.setFrameLength(n as u32);
+            self.node.scheduleBuffer_completionHandler(&buffer, std::ptr::null_mut());
+            queued += n as i64;
+        }
+        Ok(queued)
+    }
+
+    /// How many frames have played since it started.
+    unsafe fn played(&self) -> i64 {
+        let Some(now) = self.node.lastRenderTime() else { return 0 };
+        match self.node.playerTimeForNodeTime(&now) {
+            Some(t) if t.isSampleTimeValid() => t.sampleTime().max(0),
+            _ => 0,
+        }
+    }
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        unsafe {
+            self.node.stop();
+            self.engine.stop();
+        }
+    }
+}
+
+/// An NSError as people read it: what failed, and why if it says.
+fn describe(e: &NSError) -> String {
+    let mut text = e.localizedDescription().to_string();
+    let underlying = e.userInfo().objectForKey(unsafe { objc2_foundation::NSUnderlyingErrorKey }).and_then(|u| u.downcast::<NSError>().ok());
+    match (e.localizedFailureReason(), underlying) {
+        (Some(reason), _) => text += &format!(" ({reason})"),
+        (None, Some(u)) => text += &format!(" ({}, {} {})", u.localizedDescription(), u.domain(), u.code()),
+        _ => text += &format!(" ({} {})", e.domain(), e.code()),
+    }
+    text
+}
+
+/// One of AVFoundation's constant strings (only missing from a framework too old to run RSnip).
+fn key(k: Option<&'static NSString>) -> &'static NSString {
+    k.expect("AVFoundation's constants are there")
+}
+
+/// One of CoreVideo's constant strings, which are the same objects as NSStrings.
+fn cf(s: &'static CFString) -> &'static NSString {
+    unsafe { &*(s as *const CFString as *const NSString) }
+}
+
+fn any<T: AsRef<AnyObject> + ?Sized>(o: &T) -> &AnyObject {
+    o.as_ref()
+}
+
+fn dict(entries: &[(&NSString, &AnyObject)]) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let (keys, values): (Vec<&NSString>, Vec<&AnyObject>) = entries.iter().copied().unzip();
+    NSDictionary::from_slices(&keys, &values)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::mpsc::sync_channel;
+
+    use super::super::{decode as start, first_frame, MAX_SIZE};
+    use super::*;
+    use crate::mac::encode::tests::write;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rsnip-avf-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// All the frames of `path` from `from`, no bigger than `max`, as the player gets them; and
+    /// why it stopped early, if it did. Each frame within a minute, so a decoder that hangs fails
+    /// the test rather than holding it up.
+    fn decoded(path: &Path, from: Duration, max: (u32, u32)) -> (Vec<Frame>, Option<String>) {
+        let decoding = start(path, from, max, None);
+        let frames = std::iter::from_fn(|| decoding.frames.recv_timeout(Duration::from_secs(60)).ok()).collect();
+        let failed = decoding.failed.lock().unwrap().clone();
+        (frames, failed)
+    }
+
+    /// Which frame of the encoder's test video (see `encode::tests::write`) a picture is, by the
+    /// colour of its middle: its green goes up 8 a frame and its blue down 5 (each going round).
+    fn which(image: &ColorImage) -> u32 {
+        let p = image.pixels[image.size[0] * (image.size[1] / 2) + image.size[0] / 2];
+        let off = |i: u32| (p.g() as i32 - (i * 8) as u8 as i32).abs() + (p.b() as i32 - (255 - (i * 5) as u8) as i32).abs();
+        (0..120).min_by_key(|&i| off(i)).unwrap()
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Every frame, in order, at its size and time; H.264 and HEVC.
+    #[test]
+    fn plays_every_frame_in_order() {
+        let dir = dir("order");
+        for hevc in [false, true] {
+            let path = dir.join(if hevc { "HEVC.mp4" } else { "H264.mp4" });
+            write(&path, (320, 240), 30, 1, hevc, false).unwrap();
+            let (frames, failed) = decoded(&path, Duration::ZERO, MAX_SIZE);
+            assert_eq!((frames.len(), failed), (30, None), "hevc {hevc}");
+            for (i, frame) in frames.iter().enumerate() {
+                assert_eq!(frame.image.size, [320, 240]);
+                assert!(frame.at.abs_diff(Duration::from_nanos(i as u64 * 1_000_000_000 / 30)) < ms(1), "frame {i} at {:?}", frame.at);
+                assert_eq!(which(&frame.image), i as u32, "hevc {hevc}: frame {i}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Played from part way, the first frame is the one on screen then, and the rest follow it.
+    #[test]
+    fn starts_with_the_frame_on_screen() {
+        let dir = dir("from");
+        let path = dir.join("Recording.mp4");
+        write(&path, (320, 240), 30, 1, false, false).unwrap();
+        // From a frame's start, just after it, just before the next, and the last frame.
+        for (from, first) in [(500, 15), (510, 15), (530, 15), (990, 29)] {
+            let (frames, failed) = decoded(&path, ms(from), MAX_SIZE);
+            assert_eq!((frames.len(), failed), (30 - first as usize, None), "from {from} ms");
+            assert_eq!(which(&frames[0].image), first, "from {from} ms");
+            assert!(frames[0].at.abs_diff(ms(from)) < ms(34), "from {from} ms: the first at {:?}", frames[0].at);
+            assert!(frames.windows(2).all(|w| w[1].at > w[0].at && which(&w[1].image) == which(&w[0].image) + 1), "from {from} ms: in order");
+        }
+        // From its end there's nothing more, which isn't a failure (as on Windows).
+        for from in [1000, 1100] {
+            let (frames, failed) = decoded(&path, ms(from), MAX_SIZE);
+            assert!(frames.is_empty() && failed.is_none(), "from {from} ms: {} frames, {failed:?}", frames.len());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// From after the first keyframe, decoding starts at the keyframe before (one a second).
+    #[test]
+    fn starts_after_a_keyframe() {
+        let dir = dir("keyframe");
+        let path = dir.join("Recording.mp4");
+        write(&path, (320, 240), 30, 2, false, false).unwrap();
+        for (from, first) in [(1000, 30), (1500, 45), (1990, 59)] {
+            let (frames, failed) = decoded(&path, ms(from), MAX_SIZE);
+            assert_eq!((frames.len(), failed), (60 - first as usize, None), "from {from} ms");
+            assert_eq!(which(&frames[0].image), first, "from {from} ms");
+            assert!(frames[0].at.abs_diff(ms(from)) < ms(34), "from {from} ms: the first at {:?}", frames[0].at);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Frames are fitted into the size asked for, keeping their shape, in even sizes: tall, wide
+    /// and odd ones, and the thumbnails.
+    #[test]
+    fn fits_frames_into_the_size_asked_for() {
+        let dir = dir("fit");
+        for ((width, height), max, size) in [((240, 640), (320, 240), [90, 240]), ((640, 240), (320, 240), [320, 120]), ((65, 49), (33, 33), [32, 24]), ((640, 480), MAX_SIZE, [640, 480])] {
+            let path = dir.join(format!("{width}x{height}.mp4"));
+            write(&path, (width, height), 30, 1, false, false).unwrap();
+            let (frames, failed) = decoded(&path, Duration::ZERO, max);
+            assert_eq!((frames.len(), failed), (30, None), "{width} × {height}");
+            assert!(frames.iter().all(|f| f.image.size == size), "{width} × {height} in {max:?}: {:?}", frames[0].image.size);
+            let thumb = first_frame(&path, max).expect("a thumbnail");
+            assert_eq!((thumb.size, which(&thumb)), (size, 0));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Told to stop while it's held up sending a frame (as when the player is paused), the
+    /// decoder stops.
+    #[test]
+    fn stops_when_told() {
+        let dir = dir("stop");
+        let path = dir.join("Recording.mp4");
+        write(&path, (320, 240), 30, 2, false, false).unwrap();
+        let (tx, frames) = sync_channel(4);
+        let sink = Sink { tx, failed: Arc::default(), stop: Arc::default(), ctx: None };
+        let stop = sink.stop.clone();
+        let thread = std::thread::spawn(move || decode(&path, Duration::ZERO, MAX_SIZE, &sink));
+        frames.recv_timeout(Duration::from_secs(60)).expect("a frame");
+        std::thread::sleep(ms(200));
+        stop.store(true, Ordering::Relaxed);
+        // One more is taken, which lets it go on to notice.
+        let _ = frames.recv_timeout(Duration::from_secs(1));
+        let begun = Instant::now();
+        while !thread.is_finished() && begun.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(ms(10));
+        }
+        assert!(thread.is_finished(), "it stopped");
+        assert_eq!(thread.join().unwrap(), Ok(()));
+        assert!(frames.try_iter().count() <= 4, "and sent nothing more");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that isn't there, is cut short or isn't a video says why it can't be played, and has
+    /// no thumbnail; a WebM says it's one.
+    #[test]
+    fn says_why_a_file_cant_be_played() {
+        let dir = dir("broken");
+        let whole = dir.join("Whole.mp4");
+        write(&whole, (320, 240), 30, 1, false, false).unwrap();
+        let bytes = std::fs::read(&whole).unwrap();
+        let cut = dir.join("Cut short.mp4");
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        let text = dir.join("Text.mp4");
+        std::fs::write(&text, "not a video").unwrap();
+        let webm = dir.join("Recording.webm");
+        std::fs::write(&webm, b"\x1a\x45\xdf\xa3 not really").unwrap();
+        for path in [dir.join("Missing.mp4"), cut, text] {
+            let (frames, failed) = decoded(&path, Duration::ZERO, MAX_SIZE);
+            let failed = failed.unwrap_or_default();
+            assert!(frames.is_empty() && failed.starts_with("Couldn't play it: ") && failed.len() > 25, "{}: {failed}", path.display());
+            assert!(first_frame(&path, (320, 240)).is_none());
+            assert!(sound(&path, Duration::ZERO, Instant::now()).is_none());
+        }
+        let (frames, failed) = decoded(&webm, Duration::ZERO, MAX_SIZE);
+        assert!(frames.is_empty() && failed.as_deref() == Some(WEBM), "{failed:?}");
+        assert!(first_frame(&webm, (320, 240)).is_none());
+        assert!(sound(&webm, Duration::ZERO, Instant::now()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recording's sound plays from where it's asked to, for as long as it's let, and stops when
+    /// told to or at its end; one without sound has none to play.
+    #[test]
+    fn plays_the_sound() {
+        let dir = dir("sound");
+        let (path, silent) = (dir.join("Sound.mp4"), dir.join("Silent.mp4"));
+        write(&path, (64, 48), 30, 3, false, true).unwrap();
+        write(&silent, (64, 48), 30, 1, false, false).unwrap();
+        assert!(sound(&silent, Duration::ZERO, Instant::now()).is_none());
+
+        // Ready once it plays, or has given up: there may be no sound device here.
+        let playing = sound(&path, ms(2500), Instant::now() + ms(200)).expect("it has sound");
+        let begun = Instant::now();
+        while !playing.ready() && begun.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(ms(5));
+        }
+        assert!(playing.ready(), "it started or failed within 10 s");
+        if let Some(why) = playing.failed() {
+            return crate::testing::skipped(why);
+        }
+        drop(playing);
+
+        // Plays from `from` until `stop` is set after `wait`, or the sound ends first; how much was
+        // played, and how long after it began playing that was.
+        let play = |from: Duration, wait: Duration, due: Instant| {
+            let (stop, ready) = (AtomicBool::new(false), AtomicBool::new(false));
+            std::thread::scope(|s| {
+                let thread = s.spawn(|| unsafe { play(&path, from, due, &stop, &ready) });
+                let begun = Instant::now();
+                while !ready.load(Ordering::Relaxed) && begun.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(ms(2));
+                }
+                let began = Instant::now();
+                while began.elapsed() < wait && !thread.is_finished() {
+                    std::thread::sleep(ms(5));
+                }
+                stop.store(true, Ordering::Relaxed);
+                let played = thread.join().unwrap().expect("plays");
+                (played, began.elapsed())
+            })
+        };
+        let soon = || Instant::now() + Duration::from_secs(5);
+        // With other builds and tests running, the output can go hungry for a moment and the sound
+        // fall behind; so each check gets a few goes before it fails.
+        let in_time = |check: &dyn Fn() -> Result<(), String>| {
+            let mut last = Ok(());
+            for _ in 0..3 {
+                last = check();
+                if last.is_ok() {
+                    return;
+                }
+            }
+            panic!("{}", last.unwrap_err());
+        };
+        let within = |played: Duration, expected: Duration, tolerance: u64, elapsed: Duration, limit: Duration| {
+            (played.abs_diff(expected) < ms(tolerance) && elapsed < limit).then_some(()).ok_or_else(|| format!("{played:?} played in {elapsed:?}"))
+        };
+        // Stopped after 0.3 s, it has played about that.
+        in_time(&|| {
+            let (played, elapsed) = play(Duration::ZERO, ms(300), soon());
+            within(played, elapsed, 100, elapsed, Duration::from_secs(2)).and_then(|()| (played > ms(200)).then_some(()).ok_or_else(|| format!("only {played:?} played")))
+        });
+        // 0.5 s from the end, it plays that and stops on its own.
+        in_time(&|| {
+            let (played, elapsed) = play(ms(2500), Duration::from_secs(5), soon());
+            within(played, ms(500), 100, elapsed, Duration::from_secs(2))
+        });
+        // Due 2 s ago, it leaves out the 2 s it's late for and plays the last second.
+        in_time(&|| {
+            let (played, elapsed) = play(Duration::ZERO, Duration::from_secs(5), Instant::now() - Duration::from_secs(2));
+            within(played, Duration::from_secs(1), 150, elapsed, Duration::from_secs(3))
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Opened in the library's player, an MP4 shows its first frame, plays on from it and seeks.
+    #[test]
+    fn plays_in_the_library() {
+        use super::super::Player;
+        use eframe::egui;
+        let dir = dir("library");
+        let path = dir.join("Recording.mp4");
+        write(&path, (320, 240), 30, 2, false, true).unwrap();
+        let mut player = Player::open(&path, &super::super::super::env::Env::sandbox(dir.clone())).unwrap();
+        let ctx = egui::Context::default();
+        let frame = |player: &mut Player| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                player.ui(ui);
+            });
+            // Nothing draws it.
+            output.textures_delta.clear();
+        };
+        let until = |player: &mut Player, done: &dyn Fn(&Player) -> bool| {
+            let begun = Instant::now();
+            while !done(player) && begun.elapsed() < Duration::from_secs(30) {
+                frame(player);
+                std::thread::sleep(ms(10));
+            }
+        };
+        assert!(player.info.sound && player.info.duration.is_some());
+        until(&mut player, &|p| p.showing() || p.error.is_some());
+        assert!(player.showing() && player.error.is_none(), "{:?}", player.error);
+        player.play();
+        until(&mut player, &|p| p.position() >= ms(500));
+        assert!(player.playing() && player.position() >= ms(500) && player.error.is_none(), "{:?} {:?}", player.position(), player.error);
+        player.seek(Duration::from_millis(1500));
+        until(&mut player, &|p| !p.playing());
+        assert_eq!((player.position(), &player.error), (player.info.duration.unwrap(), &None), "plays to the end");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How fast frames of a screen's size decode at the sizes the player and the thumbnails ask
+    /// for: run with `cargo test --release decoding_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn decoding_speed() {
+        let dir = dir("speed");
+        for (width, height) in [(1920, 1080), (3274, 2048)] {
+            let path = dir.join(format!("{width}x{height}.mp4"));
+            write(&path, (width, height), 60, 4, false, false).unwrap();
+            for max in [MAX_SIZE, (320, 180)] {
+                let begun = Instant::now();
+                let (frames, failed) = decoded(&path, Duration::ZERO, max);
+                assert_eq!(failed, None);
+                let fps = frames.len() as f64 / begun.elapsed().as_secs_f64();
+                println!("{width} × {height} to {:?}: {} frames, {fps:.0} a second", frames[0].image.size, frames.len());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -113,7 +113,8 @@ objc2-core-media = "0.3"
 objc2-core-video = "0.3"
 objc2-core-audio-types = "0.3"
 objc2-screen-capture-kit = "0.3"
-objc2-av-foundation = "0.3"
+# With its CoreMedia types, for the player's readers (time ranges, sample buffers).
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
 objc2-avf-audio = "0.3"
 objc2-vision = "0.3"
 objc2-user-notifications = "0.3"
