@@ -5,14 +5,14 @@
 
 use std::path::Path;
 
-use eframe::egui::{pos2, Rect};
+use eframe::egui::{pos2, vec2, Rect};
 use image::RgbaImage;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::{msg_send, AnyThread};
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{kCGColorSpaceSRGB, CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo, CGInterpolationQuality};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSRange};
-use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRectangleObservation, VNRequest, VNRequestTextRecognitionLevel};
+use objc2_vision::{VNErrorCode, VNErrorDomain, VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRectangleObservation, VNRequest, VNRequestTextRecognitionLevel};
 
 use crate::gallery::words::{self, Word};
 
@@ -29,14 +29,95 @@ pub fn read_text(path: &Path) -> Result<String, String> {
 }
 
 /// The words in `img`, with where each is in its pixels (top-left origin), in reading order.
-/// Each line Vision finds is a line; its words are what's between whitespace.
+/// Each line Vision finds is a line; its words are what's between whitespace. A long, narrow
+/// image (a scrolling capture) is read in overlapping bands (see `bands`), top to bottom or left
+/// to right.
 pub fn read_words(img: &RgbaImage) -> Result<Vec<Word>, String> {
-    // Vision refuses anything 2 pixels or less across, and there's no text in it anyway.
-    if img.width() <= 2 || img.height() <= 2 {
+    let (w, h) = img.dimensions();
+    if w.min(h) < MIN_SIDE {
         return Ok(Vec::new());
     }
-    // A plain thread has no autorelease pool, and the reader's lives as long as the library.
-    autoreleasepool(|_| recognize(img))
+    let bands = bands(w, h);
+    if let [_] = bands[..] {
+        // A plain thread has no autorelease pool, and the reader's lives as long as the library.
+        return autoreleasepool(|_| recognize(img));
+    }
+    // One band at a time, so only one band's copies are held at once. Each keeps the words
+    // centred on its side of the middle of the overlap with the next (and a little past it, in
+    // case the two put a word a pixel apart), less any the band before already has.
+    let tall = h > w;
+    let along = |r: Rect| if tall { r.center().y } else { r.center().x };
+    let middle = |a: (u32, u32), b: (u32, u32)| (b.0 + a.1) as f32 / 2.0;
+    let mut out: Vec<Word> = Vec::new();
+    let mut before: Vec<Rect> = Vec::new();
+    let mut line = 0;
+    for (i, &(start, end)) in bands.iter().enumerate() {
+        let (x, y) = if tall { (0, start) } else { (start, 0) };
+        let (bw, bh) = if tall { (w, end - start) } else { (end - start, h) };
+        let band = image::imageops::crop_imm(img, x, y, bw, bh).to_image();
+        let words = autoreleasepool(|_| recognize(&band))?;
+        drop(band);
+        let from = if i == 0 { f32::NEG_INFINITY } else { middle(bands[i - 1], bands[i]) - SLACK };
+        let to = bands.get(i + 1).map_or(f32::INFINITY, |&next| middle(bands[i], next) + SLACK);
+        let mut kept = Vec::new();
+        let mut band_line = None;
+        for mut word in words {
+            word.rect = word.rect.translate(vec2(x as f32, y as f32));
+            let at = along(word.rect);
+            if at < from || at >= to || before.iter().any(|&r| same_place(r, word.rect)) {
+                continue;
+            }
+            if band_line != Some(word.line) {
+                if band_line.is_some() || !out.is_empty() {
+                    line += 1;
+                }
+                band_line = Some(word.line);
+            }
+            word.line = line;
+            kept.push(word.rect);
+            out.push(word);
+        }
+        before = kept;
+    }
+    Ok(out)
+}
+
+/// Narrower than this, an image has no room for a line of text.
+const MIN_SIDE: u32 = 8;
+
+/// The most Vision reads along an image's longer side: it shrinks a longer one to this (macOS 15
+/// says so when that leaves too little of the shorter side), and a scrolling capture 30,000 px
+/// tall shrunk to it keeps no text (macOS 27 read none of 1280×12,000 either).
+const VISION_SIDE: u32 = 2800;
+
+/// How far apart words read from two bands may be put and still count as the same word.
+const SLACK: f32 = 16.0;
+
+/// The bands along `w`×`h`'s longer side to read it in, as (start, end): the whole of it, unless
+/// Vision would shrink it and it's long and narrow (a scrolling capture). Then each band is as long
+/// as the image is wide (from half Vision's size, so it's enlarged too, up to all of it), and
+/// overlaps the next by a quarter, so text up to that size that one cuts, the other has whole.
+fn bands(w: u32, h: u32) -> Vec<(u32, u32)> {
+    let (long, short) = (w.max(h), w.min(h));
+    if long <= VISION_SIDE || long <= 2 * short {
+        return vec![(0, long)];
+    }
+    let len = short.clamp(VISION_SIDE / 2, VISION_SIDE);
+    let step = len - len / 4;
+    let mut bands = Vec::new();
+    let mut start = 0;
+    while start + len < long {
+        bands.push((start, start + len));
+        start += step;
+    }
+    bands.push((long - len, long));
+    bands
+}
+
+/// Whether two boxes are mostly the same place: they share over half the smaller one.
+fn same_place(a: Rect, b: Rect) -> bool {
+    let shared = a.intersect(b);
+    shared.is_positive() && shared.area() > 0.5 * a.area().min(b.area())
 }
 
 /// Images up to this size across are read enlarged twice over: Vision misses some small text
@@ -51,11 +132,23 @@ fn recognize(img: &RgbaImage) -> Result<Vec<Word>, String> {
     let request = VNRecognizeTextRequest::new();
     request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
     request.setUsesLanguageCorrection(true);
+    // The languages are left to Vision: Apple documents `recognitionLanguages` as an order of
+    // preference and automatic detection as for when the language isn't known, but not what
+    // setting both does.
     request.setAutomaticallyDetectsLanguage(true);
     // SAFETY: an empty options dictionary is of the right type.
     let handler = unsafe { VNImageRequestHandler::initWithCGImage_options(VNImageRequestHandler::alloc(), &image, &NSDictionary::new()) };
     let requests = NSArray::from_slice(&[AsRef::<VNRequest>::as_ref(&*request)]);
-    handler.performRequests_error(&requests).map_err(|e| format!("Text recognition failed: {}", e.localizedDescription()))?;
+    if let Err(e) = handler.performRequests_error(&requests) {
+        // Vision calls an image it can't take (too small, after what it does to it) invalid; one
+        // made here is otherwise fine, so there's no text in it.
+        // SAFETY: VNErrorDomain is a constant Vision defines.
+        let vision = unsafe { VNErrorDomain }.is_some_and(|domain| &*e.domain() == domain);
+        if vision && e.code() == VNErrorCode::InvalidImage.0 {
+            return Ok(Vec::new());
+        }
+        return Err(format!("Text recognition failed: {}", e.localizedDescription()));
+    }
     let (w, h) = (img.width() as f32, img.height() as f32);
     let mut out = Vec::new();
     let mut line = 0;
@@ -317,9 +410,13 @@ mod tests {
 
     #[test]
     fn tiny_images_have_no_words() {
-        for (w, h) in [(0, 0), (0, 10), (10, 0), (1, 1), (2, 2), (3, 3), (2, 500), (5, 300), (4000, 3)] {
-            assert_eq!(read_words(&RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]))), Ok(Vec::new()), "{w}×{h}");
+        let white = |w, h| RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
+        for (w, h) in [(0, 0), (0, 10), (10, 0), (1, 1), (2, 2), (3, 3), (2, 500), (5, 300), (7, 30000), (4000, 3), (12000, 7), (8, 8), (8, 4000)] {
+            assert_eq!(read_words(&white(w, h)), Ok(Vec::new()), "{w}×{h}");
         }
+        // What Vision says when it can't take an image (it wants each side over 2 px, after
+        // shrinking a long one) counts as no text too.
+        assert_eq!(autoreleasepool(|_| recognize(&white(1, 1))), Ok(Vec::new()));
     }
 
     #[test]
@@ -353,11 +450,79 @@ mod tests {
         assert_eq!(words[3].line, 1, "far apart, they're read as two lines");
         check_boxes(&words, &drawn, &wide);
 
-        let (tall, drawn) = draw(120, 1900, &[("Top", 20.0, 20.0, 28.0), ("Bottom", 10.0, 1840.0, 28.0)]);
+        // No word asserted is all letters with Cyrillic or Greek look-alikes: macOS 15 read a lone
+        // "Top" as Russian "Тор".
+        let (tall, drawn) = draw(120, 1900, &[("First", 20.0, 20.0, 28.0), ("Last", 10.0, 1840.0, 28.0)]);
         let words = read_words(&tall).unwrap();
-        assert_eq!(texts(&words), ["Top", "Bottom"]);
+        assert_eq!(texts(&words), ["First", "Last"]);
         assert_eq!(words[1].line, 1);
         check_boxes(&words, &drawn, &tall);
+    }
+
+    #[test]
+    fn reads_ordinary_images_whole_and_long_ones_in_bands() {
+        // Screenshots, crops and everything the other tests read: one pass, as before.
+        for (w, h) in [(3274, 2048), (5120, 2880), (1280, 800), (640, 120), (2400, 120), (120, 1900), (1280, 2560), (2800, 40)] {
+            assert_eq!(bands(w, h), [(0, w.max(h))], "{w}×{h}");
+        }
+        // A scrolling capture: bands as long as it's wide, overlapping by a quarter, to the end.
+        let tall = bands(1280, 30000);
+        assert!(tall.iter().all(|&(start, end)| end - start == 1400), "{tall:?}");
+        assert_eq!((tall[0].0, tall.last().unwrap().1), (0, 30000));
+        assert!(tall.windows(2).all(|b| b[0].1 >= b[1].0 + 350 && b[1].0 > b[0].0), "{tall:?}");
+        assert_eq!(tall.len(), 29);
+        // Wider ones get longer bands, up to the most Vision reads unshrunk.
+        assert!(bands(2560, 30000).iter().all(|&(start, end)| end - start == 2560));
+        assert!(bands(3000, 30000).iter().all(|&(start, end)| end - start == 2800));
+        assert!(bands(12000, 800).iter().all(|&(start, end)| end - start == 1400));
+    }
+
+    /// Draws "Line <n>" at 20 px centred on each of `at` along the long side of a `w`×`h` image,
+    /// reads it, and checks each comes back once, in order, where it was drawn.
+    fn check_banded(w: u32, h: u32, at: &[u32]) {
+        let tall = h > w;
+        let labels: Vec<String> = at.iter().map(|n| format!("Line {n}")).collect();
+        let lines: Vec<_> = labels.iter().zip(at).map(|(label, &n)| if tall { (label.as_str(), 40.0, n as f32 - 10.0, 20.0) } else { (label.as_str(), n as f32 - 40.0, h as f32 / 2.0 - 10.0, 20.0) }).collect();
+        let (img, drawn) = draw(w, h, &lines);
+        let words = read_words(&img).unwrap();
+        let expected: Vec<&str> = labels.iter().flat_map(|l| l.split(' ')).collect();
+        assert_eq!(texts(&words), expected);
+        check_boxes(&words, &drawn, &img);
+        let lines: Vec<usize> = words.iter().map(|w| w.line).collect();
+        if tall {
+            let each: Vec<usize> = (0..at.len()).flat_map(|i| [i, i]).collect();
+            assert_eq!(lines, each, "a line each, numbered from the top");
+        } else {
+            assert!(lines[0] == 0 && lines.windows(2).all(|l| l[1] == l[0] || l[1] == l[0] + 1), "numbered from the left: {lines:?}");
+        }
+    }
+
+    #[test]
+    fn reads_a_scrolling_capture_in_bands() {
+        // 1280 wide: bands at 0–1400, 1050–2450, 2100–3500, 3150–4550, 4200–5600, 4600–6000.
+        // Text at the top and bottom, on each band's edges, and on the middle of each overlap.
+        let bands = bands(1280, 6000);
+        assert_eq!(bands.len(), 6);
+        let mut at = vec![20, 5980];
+        for pair in bands.windows(2) {
+            at.extend([pair[1].0, pair[0].1, (pair[1].0 + pair[0].1) / 2]);
+        }
+        at.sort();
+        at.dedup();
+        check_banded(1280, 6000, &at);
+    }
+
+    #[test]
+    fn reads_a_wide_image_in_bands() {
+        let bands = bands(6000, 300);
+        let mut at = vec![60, 5940];
+        for pair in bands.windows(2) {
+            at.extend([pair[1].0, pair[0].1]);
+        }
+        at.sort();
+        // Each label is about 90 px wide, so only edges far enough apart.
+        at.dedup_by(|next, kept| *next < *kept + 200);
+        check_banded(6000, 300, &at);
     }
 
     #[test]
