@@ -106,14 +106,15 @@ if [ -z "$zip_only" ]; then
     # the certificate and the bundle id otherwise.
     codesign -d -r- "$app" 2>&1 | grep designated
 
-    # The disk image: the app beside a link to Applications, to drag it onto. hdiutil sometimes
-    # finds the new image busy on GitHub's runners, so it gets a few tries.
+    # The disk image: the app beside a link to Applications, to drag it onto. LZMA-compressed
+    # (ULMO, macOS 10.15 or later), a quarter smaller than zlib or LZFSE. hdiutil sometimes finds
+    # the new image busy on GitHub's runners, so it gets a few tries.
     staging=$(mktemp -d "${TMPDIR:-/tmp}/rsnip-dmg.XXXXXX")
     ditto "$app" "$staging/RSnip.app"
     ln -s /Applications "$staging/Applications"
     rm -f "$out/$name.dmg"
     tries=0
-    until hdiutil create -quiet -volname RSnip -srcfolder "$staging" -fs HFS+ -format ULFO -ov "$out/$name.dmg"; do
+    until hdiutil create -quiet -volname RSnip -srcfolder "$staging" -fs HFS+ -format ULMO -ov "$out/$name.dmg"; do
         tries=$((tries + 1))
         [ "$tries" -lt 3 ] || exit 1
         sleep 5
