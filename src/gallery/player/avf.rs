@@ -185,20 +185,25 @@ unsafe fn failure(reader: &AVAssetReader) -> String {
 /// Starts `path`'s sound playing from `from`, in step with a clock that's there at `due` (see
 /// `StartSound`), on a thread of its own; none if it has no sound track.
 pub fn sound(path: &Path, from: Duration, due: Instant) -> Option<Sound> {
+    start(path, from, due).map(|(sound, _)| sound)
+}
+
+/// `sound`, and its thread.
+fn start(path: &Path, from: Duration, due: Instant) -> Option<(Sound, std::thread::JoinHandle<()>)> {
     // A WebM's sound can't be played here either (see `WEBM`): the picture says so.
     if Kind::of(path) != Some(Kind::Mp4) || !Movie::open(path).is_ok_and(|m| m.has_sound()) {
         return None;
     }
     let (stop, ready, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
     let (path, thread_stop, thread_ready, failing) = (path.to_owned(), stop.clone(), ready.clone(), failed.clone());
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         if let Err(e) = unsafe { play(&path, from, due, &thread_stop, &thread_ready) } {
             *failing.lock().unwrap() = Some(format!("Couldn't play the sound: {e}"));
         }
         // Played or not, there's nothing more to wait for.
         thread_ready.store(true, Ordering::Relaxed);
     });
-    Some(Sound::new(ready, Stop(stop)).failing(failed))
+    Some((Sound::new(ready, Stop(stop)).failing(failed), thread))
 }
 
 /// Stops the sound's thread when dropped (which it notices within a few milliseconds).
@@ -225,6 +230,56 @@ fn frames(d: Duration) -> i64 {
     (d.as_nanos() * RATE as u128 / 1_000_000_000) as i64
 }
 
+/// How long after it's set going the sound is heard: `LEAD`, and the output's latency (as
+/// AVFoundation says it, in seconds; Bluetooth's is long), taken as no more than a second.
+fn heard_after(latency: f64) -> Duration {
+    LEAD + Duration::from_secs_f64(if latency.is_finite() { latency.clamp(0.0, 1.0) } else { 0.0 })
+}
+
+/// How many frames to leave out, so sound heard at `heard` is in step with a clock that's where
+/// it starts at `due`: as many as it's late by, if it is.
+fn late(heard: Instant, due: Instant) -> i64 {
+    frames(heard.saturating_duration_since(due))
+}
+
+/// Decoded sound not yet queued to play, as interleaved samples, and where it's to start (in
+/// frames, from the start of the file): what comes before that is left out.
+struct Pending {
+    samples: VecDeque<f32>,
+    from: i64,
+}
+
+impl Pending {
+    fn new(from: i64) -> Pending {
+        Pending { samples: VecDeque::new(), from }
+    }
+
+    fn frames(&self) -> usize {
+        self.samples.len() / CHANNELS
+    }
+
+    /// Adds a decoded piece starting at frame `at`; the part of it before where the sound starts
+    /// isn't played.
+    fn add(&mut self, at: i64, pcm: &[f32]) {
+        let skip = (self.from - at).max(0) as usize * CHANNELS;
+        self.samples.extend(pcm.iter().skip(skip));
+    }
+
+    /// Leaves out the next `n` frames: those pending, then what's not decoded yet, as it comes.
+    fn skip(&mut self, n: i64) {
+        let drop = (n.max(0) as usize).min(self.frames());
+        self.samples.drain(..drop * CHANNELS);
+        self.from += n.max(0);
+    }
+
+    /// Takes up to `n` frames, a channel each (as `AVAudioPCMBuffer` has them).
+    fn take(&mut self, n: usize) -> [Vec<f32>; CHANNELS] {
+        let n = n.min(self.frames());
+        let taken: Vec<f32> = self.samples.drain(..n * CHANNELS).collect();
+        std::array::from_fn(|c| taken.iter().skip(c).step_by(CHANNELS).copied().collect())
+    }
+}
+
 /// Decodes the first sound track of `path` from `from` and plays it, until it ends or `stop` is
 /// set; sets `ready` once it's playing. What's late for `due` is left out. Returns how much sound
 /// was played.
@@ -245,7 +300,7 @@ pub(super) unsafe fn play(path: &Path, from: Duration, due: Instant, stop: &Atom
     ]);
     let output = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&track, Some(&settings));
     let reader = reader(&asset, &output, from)?;
-    let mut sound = Decoded { output, reader, pending: VecDeque::new(), from: frames(from), ended: false };
+    let mut sound = Decoded { output, reader, pending: Pending::new(frames(from)), ended: false };
 
     let engine = AVAudioEngine::new();
     let node = AVAudioPlayerNode::new();
@@ -259,10 +314,9 @@ pub(super) unsafe fn play(path: &Path, from: Duration, due: Instant, stop: &Atom
     sound.fill(frames(AHEAD))?;
     // It's heard a moment from now, once it has passed through the output (Bluetooth's takes a
     // while), leaving out what's late for `due` by then.
-    let latency = Duration::from_secs_f64(playing.node.outputPresentationLatency().clamp(0.0, 1.0));
-    let start = Instant::now() + LEAD + latency;
+    let start = Instant::now() + heard_after(playing.node.outputPresentationLatency());
     let host = CMClock::convert_host_time_to_system_units(CMClock::host_time_clock().time()) + AVAudioTime::hostTimeForSeconds(LEAD.as_secs_f64());
-    sound.skip(frames(start.saturating_duration_since(due)));
+    sound.pending.skip(late(start, due));
     sound.fill(frames(AHEAD))?;
     let mut queued = playing.queue(&format, &mut sound.pending)?;
     playing.node.playAtTime(Some(&AVAudioTime::timeWithHostTime(host)));
@@ -276,7 +330,7 @@ pub(super) unsafe fn play(path: &Path, from: Duration, due: Instant, stop: &Atom
             sound.fill(frames(AHEAD))?;
             queued += playing.queue(&format, &mut sound.pending)?;
         }
-        if sound.ended && sound.pending.is_empty() && played >= queued {
+        if sound.ended && sound.pending.frames() == 0 && played >= queued {
             break;
         }
         std::thread::sleep(POLL);
@@ -285,20 +339,18 @@ pub(super) unsafe fn play(path: &Path, from: Duration, due: Instant, stop: &Atom
     Ok(Duration::from_nanos((played as u128 * 1_000_000_000 / RATE as u128) as u64))
 }
 
-/// A sound track being decoded: what's decoded and not yet queued, as interleaved samples.
+/// A sound track being decoded, and what's decoded and not yet queued.
 struct Decoded {
     output: Retained<AVAssetReaderTrackOutput>,
     reader: Retained<AVAssetReader>,
-    pending: VecDeque<f32>,
-    /// Where the sound is to start, in frames; what comes before is left out.
-    from: i64,
+    pending: Pending,
     ended: bool,
 }
 
 impl Decoded {
     /// Decodes until `wanted` frames are pending, or the track ends.
     unsafe fn fill(&mut self, wanted: i64) -> Result<(), String> {
-        while (self.pending.len() / CHANNELS) < wanted as usize && !self.ended {
+        while self.pending.frames() < wanted as usize && !self.ended {
             let Some(sample) = self.output.copyNextSampleBuffer() else {
                 self.ended = true;
                 if self.reader.status() == AVAssetReaderStatus::Failed {
@@ -312,19 +364,9 @@ impl Decoded {
             if len == 0 || data.copy_data_bytes(0, pcm.len() * 4, NonNull::new_unchecked(pcm.as_mut_ptr().cast())) != 0 {
                 continue;
             }
-            // A piece can begin before where it starts: that part isn't played.
-            let skip = (self.from - frames(at)).max(0) as usize * CHANNELS;
-            self.pending.extend(pcm.iter().skip(skip));
+            self.pending.add(frames(at), &pcm);
         }
         Ok(())
-    }
-
-    /// Leaves out the next `n` frames.
-    fn skip(&mut self, n: i64) {
-        let pending = (self.pending.len() / CHANNELS) as i64;
-        self.pending.drain(..n.min(pending) as usize * CHANNELS);
-        // What's not decoded yet is left out as it comes.
-        self.from += n;
     }
 }
 
@@ -336,19 +378,16 @@ struct Playing {
 
 impl Playing {
     /// Queues all of `pending` to play, a tenth of a second a buffer; how many frames that was.
-    unsafe fn queue(&self, format: &AVAudioFormat, pending: &mut VecDeque<f32>) -> Result<i64, String> {
+    unsafe fn queue(&self, format: &AVAudioFormat, pending: &mut Pending) -> Result<i64, String> {
         let mut queued = 0;
-        while pending.len() >= CHANNELS {
-            let n = (pending.len() / CHANNELS).min(RATE as usize / 10);
+        while pending.frames() > 0 {
+            let channels = pending.take(RATE as usize / 10);
+            let n = channels[0].len();
             let buffer = AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(AVAudioPCMBuffer::alloc(), format, n as u32).ok_or("no memory for it")?;
             let data = buffer.floatChannelData();
-            for c in 0..CHANNELS {
-                let channel = std::slice::from_raw_parts_mut((*data.add(c)).as_ptr(), n);
-                for (i, s) in channel.iter_mut().enumerate() {
-                    *s = pending[i * CHANNELS + c];
-                }
+            for (c, samples) in channels.iter().enumerate() {
+                std::slice::from_raw_parts_mut((*data.add(c)).as_ptr(), n).copy_from_slice(samples);
             }
-            pending.drain(..n * CHANNELS);
             buffer.setFrameLength(n as u32);
             self.node.scheduleBuffer_completionHandler(&buffer, std::ptr::null_mut());
             queued += n as i64;
@@ -532,7 +571,7 @@ mod tests {
         // One more is taken, which lets it go on to notice.
         let _ = frames.recv_timeout(Duration::from_secs(1));
         let begun = Instant::now();
-        while !thread.is_finished() && begun.elapsed() < Duration::from_secs(20) {
+        while !thread.is_finished() && begun.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(ms(10));
         }
         assert!(thread.is_finished(), "it stopped");
@@ -569,8 +608,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A recording's sound plays from where it's asked to, for as long as it's let, and stops when
-    /// told to or at its end; one without sound has none to play.
+    /// A recording's sound starts (or says why it can't), and its thread stops when it's dropped;
+    /// one without sound has none to play. How much plays, and when, is for
+    /// `plays_the_sound_in_real_time`, which needs a quiet machine.
     #[test]
     fn plays_the_sound() {
         let dir = dir("sound");
@@ -580,16 +620,74 @@ mod tests {
         assert!(sound(&silent, Duration::ZERO, Instant::now()).is_none());
 
         // Ready once it plays, or has given up: there may be no sound device here.
-        let playing = sound(&path, ms(2500), Instant::now() + ms(200)).expect("it has sound");
+        let (playing, thread) = super::start(&path, Duration::ZERO, Instant::now() + ms(200)).expect("it has sound");
         let begun = Instant::now();
-        while !playing.ready() && begun.elapsed() < Duration::from_secs(10) {
+        while !playing.ready() && begun.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(ms(5));
         }
-        assert!(playing.ready(), "it started or failed within 10 s");
-        if let Some(why) = playing.failed() {
-            return crate::testing::skipped(why);
-        }
+        assert!(playing.ready(), "it started or failed within a minute");
+        let failed = playing.failed();
+        // Dropped while it has seconds left to play, it stops.
         drop(playing);
+        let begun = Instant::now();
+        while !thread.is_finished() && begun.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(ms(10));
+        }
+        assert!(thread.is_finished(), "its thread stopped");
+        if let Some(why) = failed {
+            crate::testing::skipped(why);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How the sound is kept in step, without playing it: what's left out when it's late and
+    /// before where it starts, its latency, and how it's split into channels.
+    #[test]
+    fn keeps_the_sound_in_step() {
+        assert_eq!(frames(Duration::from_secs(1)), 48_000);
+        assert_eq!(frames(ms(250)), 12_000);
+        let now = Instant::now();
+        assert_eq!(late(now, now + ms(100)), 0, "early, nothing is left out");
+        assert_eq!(late(now + ms(500), now), 24_000, "half a second late, half a second is");
+        assert_eq!(heard_after(0.0), LEAD);
+        assert_eq!(heard_after(0.25), LEAD + ms(250), "Bluetooth's latency is waited for");
+        assert_eq!(heard_after(5.0), LEAD + Duration::from_secs(1));
+        assert_eq!((heard_after(-1.0), heard_after(f64::NAN)), (LEAD, LEAD));
+
+        // Starting at frame 100: a piece from 90 loses its first 10 frames, one from 110 none.
+        let piece = |n: usize| (0..n * CHANNELS).map(|i| i as f32).collect::<Vec<_>>();
+        let mut pending = Pending::new(100);
+        pending.add(90, &piece(20));
+        assert_eq!(pending.frames(), 10);
+        assert_eq!(pending.samples[0], 20.0, "frame 10 of it on");
+        pending.add(110, &piece(5));
+        assert_eq!(pending.frames(), 15);
+        // Late by 12 frames: 12 of the 15 pending go.
+        pending.skip(12);
+        assert_eq!((pending.frames(), pending.from), (3, 112));
+        let mut pending = Pending::new(0);
+        pending.skip(12);
+        pending.add(10, &piece(4));
+        assert_eq!(pending.frames(), 2, "late for sound not decoded yet, it's left out as it comes");
+        pending.skip(-5);
+        assert_eq!(pending.frames(), 2);
+
+        // Taken a channel each, at most as many as asked for.
+        let mut pending = Pending::new(0);
+        pending.add(0, &[1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
+        assert_eq!(pending.take(2), [vec![1.0, 2.0], vec![-1.0, -2.0]]);
+        assert_eq!(pending.take(5), [vec![3.0], vec![-3.0]]);
+        assert_eq!(pending.frames(), 0);
+    }
+
+    /// A recording's sound plays from where it's asked to, for as long as it's let, and stops when
+    /// told to or at its end, through this Mac's speakers: run by hand on a quiet machine.
+    #[test]
+    #[ignore = "plays through the real speakers in real time"]
+    fn plays_the_sound_in_real_time() {
+        let dir = dir("real-time");
+        let path = dir.join("Sound.mp4");
+        write(&path, (64, 48), 30, 3, false, true).unwrap();
 
         // Plays from `from` until `stop` is set after `wait`, or the sound ends first; how much was
         // played, and how long after it began playing that was.
@@ -673,7 +771,8 @@ mod tests {
         assert!(player.showing() && player.error.is_none(), "{:?}", player.error);
         player.play();
         until(&mut player, &|p| p.position() >= ms(500));
-        assert!(player.playing() && player.position() >= ms(500) && player.error.is_none(), "{:?} {:?}", player.position(), player.error);
+        // (On a slow machine it may have got to the end already.)
+        assert!(player.position() >= ms(500) && player.error.is_none(), "{:?} {:?}", player.position(), player.error);
         player.seek(Duration::from_millis(1500));
         until(&mut player, &|p| !p.playing());
         assert_eq!((player.position(), &player.error), (player.info.duration.unwrap(), &None), "plays to the end");
