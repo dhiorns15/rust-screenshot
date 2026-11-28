@@ -1,6 +1,7 @@
-//! Picking the part of the screen to record or capture, on Linux and macOS: a full-screen window showing a
-//! frame of the screen to drag a rectangle on. `rsnip --pick-area <frame.png> [capture|text|scroll]`
-//! prints the area in the frame's pixels as "x y width height", or nothing if it was cancelled.
+//! Picking the part of the screen to record or capture, on Linux and macOS: a full-screen window
+//! showing a frame of the screen to drag a rectangle on.
+//! `rsnip --pick-area <frame.png> [capture|text|scroll]` prints the area in the frame's pixels as
+//! "x y width height", or nothing if it was cancelled.
 //!
 //! The area is measured on the frame as shown, so it's right whichever screen the window opens on.
 
