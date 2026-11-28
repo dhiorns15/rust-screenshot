@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::super::system_info::{self, Host};
 use super::unix::{first_private, home, on_path, private_dir, program, reap, with_clipboard, Package};
@@ -151,10 +153,81 @@ pub fn gsettings(args: &[&str]) -> Result<String, String> {
     Err(format!("There's no gsettings on macOS to {}", args.join(" ")))
 }
 
-/// `~/Pictures/Screenshots`: where RSnip saved before there was a choice, as on Linux without
-/// `xdg-user-dir`. macOS's own screenshot tool saves elsewhere (see `Env::desktop_screenshots`).
+/// How long the screenshot folder is remembered for: Settings asks for it every frame.
+const SCREENSHOT_FOLDER_KEPT: Duration = Duration::from_secs(5);
+
+/// Where macOS saves its own screenshots and screen recordings: the folder chosen in the
+/// Screenshot app's Options (the `location` of `com.apple.screencapture`), else the Desktop. On
+/// Linux this hook is where the desktop's tool saves and where RSnip saved before there was a
+/// choice; macOS has no such folder of RSnip's (see `unix::screenshots_dir`). `bring_in` moves new
+/// screenshots from here, only those macOS marked as its own (see `is_screen_capture`).
 pub fn legacy_save_folder() -> PathBuf {
-    home().join("Pictures").join("Screenshots")
+    static KEPT: Mutex<Option<(Instant, PathBuf)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, folder)) = kept.as_ref().filter(|(at, _)| at.elapsed() < SCREENSHOT_FOLDER_KEPT) {
+        return folder.clone();
+    }
+    let home = home();
+    let folder = screencapture_location().map(|chosen| expand_home(&chosen, &home)).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join("Desktop"));
+    *kept = Some((Instant::now(), folder.clone()));
+    folder
+}
+
+/// The folder the Screenshot app saves to, if one was chosen: as it's written, maybe with `~`.
+fn screencapture_location() -> Option<String> {
+    use objc2_core_foundation::{CFPreferencesAppSynchronize, CFPreferencesCopyAppValue, CFString};
+    let domain = CFString::from_static_str("com.apple.screencapture");
+    // Read afresh, not as this process first read it, so a change in the Screenshot app is seen.
+    CFPreferencesAppSynchronize(&domain);
+    let value = CFPreferencesCopyAppValue(&CFString::from_static_str("location"), &domain)?;
+    value.downcast_ref::<CFString>().map(|s| s.to_string()).filter(|s| !s.trim().is_empty())
+}
+
+/// `path` with a leading `~` as `home`.
+fn expand_home(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some("") => home.to_owned(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The extended attribute macOS puts on the screenshots and screen recordings it takes.
+const SCREEN_CAPTURE_ATTRIBUTE: &std::ffi::CStr = c"com.apple.metadata:kMDItemIsScreenCapture";
+
+/// Whether macOS marked the file at `path` as a screenshot (or screen recording) it took: it
+/// carries `com.apple.metadata:kMDItemIsScreenCapture`, set to true. Anything else, or anything
+/// that can't be read, isn't one.
+pub fn is_screen_capture(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    let mut value = [0u8; 256];
+    // XATTR_NOFOLLOW: a link to a screenshot isn't one.
+    let n = unsafe { libc::getxattr(path.as_ptr(), SCREEN_CAPTURE_ATTRIBUTE.as_ptr(), value.as_mut_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW) };
+    usize::try_from(n).is_ok_and(|n| plist_true(&value[..n.min(value.len())]))
+}
+
+#[cfg(test)]
+/// True, as a binary property list: what macOS gives `kMDItemIsScreenCapture`.
+pub(crate) const TRUE_PLIST: &[u8] = b"bplist00\x09\x08\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x09";
+
+#[cfg(test)]
+/// Marks `path` as macOS marks its screenshots, with `value`.
+pub(crate) fn mark_as_screen_capture(path: &Path, value: &[u8]) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let set = unsafe { libc::setxattr(c.as_ptr(), SCREEN_CAPTURE_ATTRIBUTE.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// Whether `value`, a property list, is the one value true: a binary one (as macOS writes it), or
+/// XML.
+fn plist_true(value: &[u8]) -> bool {
+    match value.strip_prefix(b"bplist00") {
+        // The first object: 0x09 is true.
+        Some(rest) => rest.first() == Some(&0x09),
+        None => String::from_utf8_lossy(value).split_whitespace().collect::<String>().contains("<true/>"),
+    }
 }
 
 /// The settings file: `~/Library/Application Support/RSnip/settings.json`.
@@ -421,6 +494,37 @@ mod tests {
         assert!(!starts_at_sign_in(&file, exe));
         assert!(std::fs::read_dir(file.parent().unwrap()).unwrap().next().is_none(), "nothing left");
         assert!(set_start_at_sign_in(&file, exe, false), "off already");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finds_where_macos_saves_screenshots() {
+        let home = Path::new("/Users/a");
+        assert_eq!(expand_home("~/Pictures/Shots", home), Path::new("/Users/a/Pictures/Shots"));
+        assert_eq!(expand_home("~", home), home);
+        assert_eq!(expand_home("/Volumes/Work/Shots", home), Path::new("/Volumes/Work/Shots"));
+        assert_eq!(expand_home("~bob/x", home), Path::new("~bob/x"), "someone else's isn't this one's");
+        assert!(legacy_save_folder().is_absolute());
+    }
+
+    #[test]
+    fn reads_the_screenshot_mark() {
+        assert!(plist_true(TRUE_PLIST));
+        assert!(!plist_true(b"bplist00\x08"), "false");
+        assert!(plist_true(b"<?xml version=\"1.0\"?><plist version=\"1.0\"> <true/> </plist>"));
+        assert!(!plist_true(b"") && !plist_true(b"1"));
+        let dir = crate::gallery::tests::sandbox_dir("screen-capture-mark");
+        let (marked, plain, unmarked) = (dir.join("a.png"), dir.join("b.png"), dir.join("c.png"));
+        for f in [&marked, &plain, &unmarked] {
+            std::fs::write(f, b"png").unwrap();
+        }
+        mark_as_screen_capture(&marked, TRUE_PLIST);
+        mark_as_screen_capture(&unmarked, b"bplist00\x08\x08\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x09");
+        assert!(is_screen_capture(&marked));
+        assert!(!is_screen_capture(&plain) && !is_screen_capture(&unmarked) && !is_screen_capture(&dir.join("none.png")));
+        let link = dir.join("link.png");
+        std::os::unix::fs::symlink(&marked, &link).unwrap();
+        assert!(!is_screen_capture(&link), "a link isn't one");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

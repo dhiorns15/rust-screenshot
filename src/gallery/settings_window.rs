@@ -638,11 +638,16 @@ impl SettingsApp {
                     }
                 });
             }
-            // On Linux, screenshots come from the desktop's own tool, which keeps to its folder.
+            // On Linux, screenshots come from the desktop's own tool, which keeps to its folder; on
+            // macOS from macOS's, which saves to the Desktop.
             if let Some(desktop) = self.env.desktop_screenshots().filter(|d| *d != env_dir) {
                 ui.separator();
-                let title = "Bring in the desktop's screenshots";
-                let detail = format!("Moves new ones here from {}, where the desktop's screenshot tool saves them", system_info::tidy_path(&desktop, home.as_deref()));
+                let from = system_info::tidy_path(&desktop, home.as_deref());
+                let (title, detail) = if cfg!(target_os = "macos") {
+                    ("Bring in macOS's screenshots", format!("Moves new ones here from {from}, where macOS saves them (only the screenshots macOS took, nothing else there)"))
+                } else {
+                    ("Bring in the desktop's screenshots", format!("Moves new ones here from {from}, where the desktop's screenshot tool saves them"))
+                };
                 let mut on = self.get(options::BRING_IN_SCREENSHOTS);
                 if row(ui, title, &detail, |ui| theme::switch(ui, &mut on, title)).changed() {
                     self.set(options::BRING_IN_SCREENSHOTS.name, on as u32);
