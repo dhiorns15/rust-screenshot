@@ -800,10 +800,10 @@ impl App {
         match self.env.copy_text(text) {
             Ok(()) if cut => {
                 self.editor.as_mut().unwrap().delete_selected(&mut self.tools);
-                self.set_status("Cut the annotation: Ctrl+V pastes it");
+                self.set_status(platform::keys("Cut the annotation: Ctrl+V pastes it"));
             }
             // Ctrl+C used to copy the image whatever was selected.
-            Ok(()) => self.set_status("Copied the annotation: Ctrl+V pastes it"),
+            Ok(()) => self.set_status(platform::keys("Copied the annotation: Ctrl+V pastes it")),
             Err(e) => self.set_status(e),
         }
     }
@@ -1185,12 +1185,12 @@ impl App {
 
     fn history(&mut self, ui: &mut egui::Ui) {
         let (can_undo, can_redo) = self.editor.as_ref().map_or((false, false), |e| (e.doc.can_undo(), e.doc.can_redo()));
-        if ui.add_enabled(can_undo, IconButton::new(icon::ARROW_COUNTER_CLOCKWISE, "Undo")).on_hover_text("Undo (Ctrl+Z)").clicked() {
+        if ui.add_enabled(can_undo, IconButton::new(icon::ARROW_COUNTER_CLOCKWISE, "Undo")).on_hover_text(platform::keys("Undo (Ctrl+Z)")).clicked() {
             let editor = self.editor.as_mut().unwrap();
             editor.finish_text(&self.tools);
             editor.doc.undo();
         }
-        if ui.add_enabled(can_redo, IconButton::new(icon::ARROW_CLOCKWISE, "Redo")).on_hover_text("Redo (Ctrl+Y)").clicked() {
+        if ui.add_enabled(can_redo, IconButton::new(icon::ARROW_CLOCKWISE, "Redo")).on_hover_text(platform::keys(if cfg!(target_os = "macos") { "Redo (Ctrl+Shift+Z)" } else { "Redo (Ctrl+Y)" })).clicked() {
             let editor = self.editor.as_mut().unwrap();
             editor.finish_text(&self.tools);
             editor.doc.redo();
@@ -1206,7 +1206,7 @@ impl App {
                     let button = IconButton::new(theme::tool_icon(tool), label).selected(self.tools.tool == tool).captioned(captioned).narrow(narrow);
                     let response = ui.add(button).on_hover_ui(|ui| {
                         ui.label(RichText::new(label).strong());
-                        ui.label(help);
+                        ui.label(platform::keys(help));
                     });
                     if response.clicked() {
                         if let Some(editor) = &mut self.editor {
@@ -1241,11 +1241,11 @@ impl App {
             egui::containers::menu::MenuButton::new(format!("{}  Export  {}", icon::EXPORT, icon::CARET_DOWN)).config(config).ui(ui, |ui| self.export_menu(ui))
         });
         let save = theme::primary_button(theme::label(icon::FLOPPY_DISK, "Save"));
-        if ui.add_enabled(enabled && self.dirty(), save).on_hover_text("Overwrite the screenshot (Ctrl+S)").clicked() {
+        if ui.add_enabled(enabled && self.dirty(), save).on_hover_text(platform::keys("Overwrite the screenshot (Ctrl+S)")).clicked() {
             self.save(false);
         }
         let copy = egui::Button::new(theme::label(icon::COPY, "Copy"));
-        if ui.add_enabled(enabled, copy).on_hover_text("Copy to clipboard (Ctrl+C)").clicked() {
+        if ui.add_enabled(enabled, copy).on_hover_text(platform::keys("Copy to clipboard (Ctrl+C)")).clicked() {
             self.copy();
         }
     }
@@ -1341,7 +1341,7 @@ impl App {
                 TOOLS.iter().find(|t| t.0 == self.tools.tool).map_or("", |t| t.3)
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(hint).color(theme::palette(ui).muted)).truncate());
+                ui.add(egui::Label::new(RichText::new(platform::keys(hint)).color(theme::palette(ui).muted)).truncate());
             });
         });
     }
@@ -1373,7 +1373,7 @@ impl App {
             }
         };
         let copy = egui::Button::new(theme::label(icon::COPY, "Copy selection"));
-        if ui.add_enabled(selected, copy).on_hover_text("Copy the selected text (Ctrl+C)").clicked() {
+        if ui.add_enabled(selected, copy).on_hover_text(platform::keys("Copy the selected text (Ctrl+C)")).clicked() {
             let text = editor.selected_text().unwrap_or_default();
             self.copy_words(&text);
             return;
@@ -1383,7 +1383,7 @@ impl App {
             self.copy_words(&text);
             return;
         }
-        if ui.add_enabled(any, egui::Button::new("Select all")).on_hover_text("Ctrl+A").clicked() {
+        if ui.add_enabled(any, egui::Button::new("Select all")).on_hover_text(platform::keys("Ctrl+A")).clicked() {
             editor.select_all_text();
         }
     }
@@ -1461,7 +1461,7 @@ impl App {
 
     fn export_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(200.0);
-        if ui.button(theme::label(icon::FLOPPY_DISK, "Save copy…")).on_hover_text("Save as a new file (Ctrl+Shift+S)").clicked() {
+        if ui.button(theme::label(icon::FLOPPY_DISK, "Save copy…")).on_hover_text(platform::keys("Save as a new file (Ctrl+Shift+S)")).clicked() {
             self.save(true);
             ui.close();
         }
@@ -1595,11 +1595,11 @@ impl App {
                 if ui.small_button("1:1").on_hover_text("Actual size").clicked() {
                     editor.zoom = Some(1.0);
                 }
-                if ui.small_button("Fit").on_hover_text("Ctrl+0").clicked() {
+                if ui.small_button("Fit").on_hover_text(platform::keys("Ctrl+0")).clicked() {
                     editor.zoom = None;
                 }
                 ui.label(format!("{:.0}%", editor.shown_scale * 100.0));
-                ui.label(RichText::new("Ctrl+scroll to zoom").weak().small());
+                ui.label(RichText::new(platform::keys("Ctrl+scroll to zoom")).weak().small());
             });
         });
     }

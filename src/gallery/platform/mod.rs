@@ -19,6 +19,16 @@ pub use unix::*;
 #[cfg(windows)]
 pub use win::*;
 
+/// `text` with the keyboard shortcuts in it written as this system writes them: as they are
+/// ("Ctrl+Shift+S") on Windows and Linux, and as a Mac writes them ("⇧⌘S") on macOS, where
+/// RSnip's in-app shortcuts use Command.
+pub fn keys(text: &str) -> String {
+    #[cfg(target_os = "macos")]
+    return mac::mac_keys(text);
+    #[cfg(not(target_os = "macos"))]
+    return text.to_owned();
+}
+
 /// Which of RSnip's windows a process opens (see `launch_options`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {

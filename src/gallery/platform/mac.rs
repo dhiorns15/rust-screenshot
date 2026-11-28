@@ -437,6 +437,58 @@ fn memory_available() -> Option<u64> {
     Some((u64::from(stats.free_count) + u64::from(stats.inactive_count)) * page)
 }
 
+/// `text` with each keyboard shortcut in it ("Ctrl+Shift+S", "Ctrl+scroll") as a Mac writes it:
+/// the modifiers' symbols in Apple's order, then the key, with no plus ("⇧⌘S", "⌘-scroll"). RSnip's
+/// in-app shortcuts use Command here (egui's `Modifiers::COMMAND`), so Ctrl is ⌘; Alt is ⌥.
+pub(super) fn mac_keys(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (mut command, mut option, mut shift) = (false, false, false);
+        let mut chord = rest;
+        loop {
+            if let Some(after) = chord.strip_prefix("Ctrl+") {
+                command = true;
+                chord = after;
+            } else if let Some(after) = chord.strip_prefix("Alt+") {
+                option = true;
+                chord = after;
+            } else if let Some(after) = chord.strip_prefix("Shift+") {
+                shift = true;
+                chord = after;
+            } else {
+                break;
+            }
+        }
+        // A shortcut starts a word: "Ctrl+" inside one isn't.
+        let starts_word = !out.chars().next_back().is_some_and(char::is_alphanumeric);
+        let key_len = match chord.chars().next() {
+            Some(c) if c.is_ascii_alphanumeric() => chord.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(chord.len()),
+            Some(c) if !c.is_whitespace() => c.len_utf8(),
+            _ => 0,
+        };
+        if chord.len() == rest.len() || !starts_word || key_len == 0 {
+            let c = rest.chars().next().expect("not empty");
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let key = &chord[..key_len];
+        for (held, symbol) in [(option, '⌥'), (shift, '⇧'), (command, '⌘')] {
+            if held {
+                out.push(symbol);
+            }
+        }
+        // A key is one character or a key's name ("PgUp"); a word ("scroll") is something done.
+        if key.len() > 1 && key.chars().all(|c| c.is_ascii_lowercase()) {
+            out.push('-');
+        }
+        out.push_str(key);
+        rest = &chord[key_len..];
+    }
+    out
+}
+
 /// Why H.265 can't be chosen.
 pub const HEVC_MISSING: &str = "Recording H.265 isn't available on macOS yet";
 
@@ -533,6 +585,24 @@ mod tests {
         assert_eq!(extensions("*.sxcu"), ["sxcu"]);
         assert_eq!(extensions("*.jpg;*.jpeg"), ["jpg", "jpeg"]);
         assert!(extensions("*").is_empty() && extensions("*.t*t").is_empty());
+    }
+
+    #[test]
+    fn writes_shortcuts_as_a_mac_does() {
+        for (text, mac) in [
+            ("Undo (Ctrl+Z)", "Undo (⌘Z)"),
+            ("Save as a new file (Ctrl+Shift+S)", "Save as a new file (⇧⌘S)"),
+            ("Ctrl+A", "⌘A"),
+            ("Ctrl+0", "⌘0"),
+            ("Ctrl+scroll to zoom", "⌘-scroll to zoom"),
+            ("Cut the annotation: Ctrl+V pastes it", "Cut the annotation: ⌘V pastes it"),
+            ("Alt+Shift+Ctrl+]", "⌥⇧⌘]"),
+            ("hold Shift to snap to 45° (A)", "hold Shift to snap to 45° (A)"),
+            ("then copy it with Ctrl+C. Double-click", "then copy it with ⌘C. Double-click"),
+            ("NotCtrl+C, Ctrl+ alone", "NotCtrl+C, Ctrl+ alone"),
+        ] {
+            assert_eq!(mac_keys(text), mac, "{text}");
+        }
     }
 
     #[test]
