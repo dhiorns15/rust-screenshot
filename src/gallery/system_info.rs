@@ -157,9 +157,14 @@ fn settings(env: &Env) -> Section {
     s.row("Theme", Appearance::from_setting(env.setting(Appearance::SETTING)).label());
     s.row("Library position", if Dock::from_setting(env.setting(Dock::SETTING)) == Dock::Bottom { "Bottom" } else { "Left" });
     if !env.tray_app {
+        #[cfg(not(target_os = "macos"))]
+        let not_showing = "not showing (no tray on this desktop?)";
+        // There's always a menu bar: RSnip in the background isn't running.
+        #[cfg(target_os = "macos")]
+        let not_showing = "not showing (RSnip in the background isn't running)";
         let icon = match (options::RUN_IN_BACKGROUND.read(|name| env.setting(name)), env.tray_running()) {
             (_, true) => "showing",
-            (true, false) => "not showing (no tray on this desktop?)",
+            (true, false) => not_showing,
             (false, false) => "off",
         };
         s.row("Background icon", icon);

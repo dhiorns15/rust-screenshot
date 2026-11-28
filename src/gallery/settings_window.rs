@@ -324,7 +324,10 @@ impl SettingsApp {
         let mut on = self.get(options::RUN_IN_BACKGROUND);
         theme::card(ui, |ui| {
             let title = "Keep RSnip in the background";
+            #[cfg(not(target_os = "macos"))]
             let detail = "An icon in the top bar or panel stays when the library closes, for recording and opening it again";
+            #[cfg(target_os = "macos")]
+            let detail = "An icon in the menu bar stays when the library closes, for recording and opening it again";
             if row(ui, title, detail, |ui| theme::switch(ui, &mut on, title)).changed() {
                 self.env.set_setting(options::RUN_IN_BACKGROUND.name, on as u32);
                 if on {
@@ -346,7 +349,11 @@ impl SettingsApp {
             });
         });
         if on && !self.env.tray_running() {
+            #[cfg(not(target_os = "macos"))]
             let text = "The icon isn't showing: this desktop may not show app icons. On GNOME, the AppIndicator extension adds them.";
+            // There's always a menu bar: RSnip in the background isn't running (yet).
+            #[cfg(target_os = "macos")]
+            let text = "The icon isn't showing in the menu bar yet. If it doesn't appear, turn this off and on again.";
             ui.label(RichText::new(text).color(theme::palette(ui).muted));
             // It may just be starting.
             ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -483,7 +490,11 @@ impl SettingsApp {
             });
             ui.horizontal_wrapped(|ui| {
                 let muted = theme::palette(ui).muted;
-                ui.label(RichText::new("Record from RSnip's icon in the top bar or panel. To record with a key, which stops the recording too, give it one in").color(muted));
+                #[cfg(not(target_os = "macos"))]
+                let text = "Record from RSnip's icon in the top bar or panel. To record with a key, which stops the recording too, give it one in";
+                #[cfg(target_os = "macos")]
+                let text = "Record from RSnip's icon in the menu bar. To record with a key, which stops the recording too, give it one in";
+                ui.label(RichText::new(text).color(muted));
                 if ui.link("Shortcuts").clicked() {
                     self.open(Section::Shortcuts);
                 }
