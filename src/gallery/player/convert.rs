@@ -2,7 +2,7 @@
 //! player's own decoders (`decode`), are taken at a steady rate, and go to RSnip's GIF writer or to
 //! an H.264 encoder: Media Foundation's on Windows (`encode::Mp4`, as recordings are made), on
 //! Linux GStreamer's, through the pipeline recordings use (`recorder::mp4_from_frames`), and on
-//! macOS AVFoundation's (`mac::encode`, still to come).
+//! macOS AVFoundation's (`mac::encode`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -278,28 +278,34 @@ impl Drop for Mp4Out {
     }
 }
 
-/// An MP4 written frame by frame on macOS, through `AVAssetWriter` (see `mac::encode`), which P4
-/// brings: until then there's no encoder, so none is ever made.
+/// An MP4 written frame by frame on macOS, through AVFoundation's H.264 encoder (`mac::encode`).
 #[cfg(target_os = "macos")]
-enum Mp4Out {}
+struct Mp4Out {
+    encoder: crate::mac::encode::Mp4,
+}
 
 #[cfg(target_os = "macos")]
 impl Mp4Out {
-    fn create(_dst: &Path, _size: (u32, u32)) -> Result<Mp4Out, String> {
-        Err("Saving an MP4 needs an H.264 encoder, which isn't available on macOS yet".into())
+    fn create(dst: &Path, (width, height): (u32, u32)) -> Result<Mp4Out, String> {
+        use crate::mac::encode::{Mp4, Pace};
+        Ok(Mp4Out { encoder: Mp4::new(dst, width, height, MP4_FPS, false, false, Pace::Offline)? })
     }
 
-    fn frame(&mut self, _image: &ColorImage, _at: Duration, _same: bool) -> Result<(), String> {
-        match *self {}
+    fn frame(&mut self, image: &ColorImage, at: Duration, same: bool) -> Result<(), String> {
+        // A frame still on screen goes in again as the encoder has it, not copied again.
+        if same {
+            return self.encoder.repeat(at);
+        }
+        self.encoder.frame(image.as_raw(), image.size[0] as u32, image.size[1] as u32, at)
     }
 
     fn finish(self) -> Result<(), String> {
-        match self {}
+        self.encoder.finish()
     }
 
     /// Stops without a finished file (which `convert` removes).
     fn abandon(self) {
-        match self {}
+        self.encoder.abandon();
     }
 }
 
@@ -424,7 +430,13 @@ mod tests {
             }
             mp4.finish()
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            crate::mac::encode::tests::write(path, (width, height), 30, seconds, false, false)?;
+            // Decoding it needs the player's AVFoundation decoder too.
+            super::super::can_play(path)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let pipeline = format!(
                 "videotestsrc pattern=ball num-buffers={} ! video/x-raw,width={width},height={height},framerate=30/1 ! videoconvert ! x264enc key-int-max=30 ! h264parse ! mp4mux ! filesink",

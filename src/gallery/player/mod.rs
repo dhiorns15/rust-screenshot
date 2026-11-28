@@ -1,6 +1,6 @@
 //! Playing recordings in the library, trimming them, and saving them in the other format (see
-//! `convert`). MP4s (and Linux's WebM) are decoded by the system, GStreamer on Linux (`gst`) and
-//! Media Foundation on Windows (`mf`), and GIFs by RSnip, on a thread of their own a few frames
+//! `convert`). MP4s (and Linux's WebM) are decoded by the system, GStreamer on Linux (`gst`),
+//! Media Foundation on Windows (`mf`) and AVFoundation on macOS (`avf`), and GIFs by RSnip, on a thread of their own a few frames
 //! ahead; the player shows each frame when its time comes.
 
 #[cfg(target_os = "macos")]
@@ -100,13 +100,11 @@ pub struct Sound {
 }
 
 impl Sound {
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn new(ready: Arc<AtomicBool>, playing: impl Send + 'static) -> Sound {
         Sound { ready, failed: Arc::default(), _playing: Box::new(playing) }
     }
 
     /// It says why it can't be heard in `failed`.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn failing(self, failed: Arc<Mutex<Option<String>>>) -> Sound {
         Sound { failed, ..self }
     }
@@ -180,7 +178,6 @@ impl Sink {
         true
     }
 
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
