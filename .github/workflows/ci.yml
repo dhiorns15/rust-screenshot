@@ -41,6 +41,24 @@ jobs:
       - run: installer/smoke-test.ps1
         shell: pwsh
 
+  # The library, editor and background process on an Apple Silicon Mac. What macOS doesn't have yet
+  # (recording, the camera, playing MP4s) says so, and its tests skip; there's no capture or bundle
+  # test yet, as the runner has no Screen Recording permission.
+  macos:
+    runs-on: macos-15
+    env:
+      RSNIP_SKIPS: target/skips.txt
+    steps:
+      - uses: actions/checkout@v7
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Tests that skipped
+        if: always()
+        run: ci/skipped-tests.sh
+
   # GitHub shows a blank issue, not the form, when it can't read an issue form.
   issue-forms:
     runs-on: ubuntu-24.04
