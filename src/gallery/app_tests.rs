@@ -866,7 +866,7 @@ fn a_crash_since_last_time_is_mentioned_once() {
 
 #[test]
 fn a_new_version_is_installed_from_settings_where_it_can_be() {
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com/v99".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com/v99".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     for can_install in [true, false] {
         let mut h = harness(&format!("kittest-update-{can_install}"));
         h.state().env.sandboxed().can_install = can_install;

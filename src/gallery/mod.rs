@@ -76,7 +76,7 @@ pub fn pick_area(frame: &Path, purpose: Option<&str>) {
 /// `rsnip --update`: checks for a newer version and installs it where RSnip can (a copy from the
 /// .deb or .rpm, as Settings → Updates does), else says where to get it. Exits with 1 if that
 /// failed.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn run_update() {
     let fail = |what: &str, e: String| {
         eprintln!("{what}: {e}");
@@ -98,6 +98,39 @@ pub fn run_update() {
         Err(e) => fail("Couldn't install the update", e),
     }
 }
+
+/// `rsnip --update` on macOS: checks for a newer version and installs it over RSnip.app where it
+/// can (as Settings → Updates does), else says why not and where to get it. Exits with 1 if that
+/// failed.
+#[cfg(target_os = "macos")]
+pub fn run_update() {
+    let fail = |what: &str, e: String| {
+        eprintln!("{what}: {e}");
+        std::process::exit(1);
+    };
+    println!("Checking for updates…");
+    let release = match update::check(crate::options::RELEASE_CANDIDATES.read(platform::setting)) {
+        Ok(Some(release)) => release,
+        Ok(None) => return println!("You have the latest version, {}.", update::Version::current()),
+        Err(e) => return fail("Couldn't check", e),
+    };
+    println!("RSnip {} is available (you have {}).", release.version, update::Version::current());
+    if let Some(why) = platform::app_install().why_not() {
+        return println!("{why} Download the new version from {}", release.page);
+    }
+    if release.app.is_none() {
+        return println!("That release has no macOS app to install. See {}", release.page);
+    }
+    println!("Installing it…");
+    match platform::install_app_update(&release) {
+        Ok(()) => println!("Installed. Open RSnip again to use the new version.{}", if platform::ad_hoc_signed() { format!(" {PERMISSIONS_AGAIN}") } else { String::new() }),
+        Err(e) => fail("Couldn't install the update", format!("{e}. You can download the new version from {}", release.page)),
+    }
+}
+
+/// What macOS does after an update of an ad-hoc signed RSnip (see `platform::ad_hoc_signed`).
+#[cfg(target_os = "macos")]
+pub const PERMISSIONS_AGAIN: &str = "macOS will ask again for permission to record the screen (and to use the camera and microphone): this copy isn't signed with a developer certificate, so macOS sees each new version as a new app.";
 
 /// `rsnip --check-recording`: records a moment of a test picture as a recording would be made now
 /// and says what it came out as, or what's missing (exiting with 1).

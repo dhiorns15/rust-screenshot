@@ -1030,9 +1030,29 @@ impl Env {
             Some(s) => s.borrow().can_install,
             #[cfg(windows)]
             None => self.tray_app && platform::installed() && platform::tray_running(),
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             None => platform::package().is_some(),
+            // In RSnip.app, where it can replace it (see `platform::app_install`).
+            #[cfg(target_os = "macos")]
+            None => platform::replaceable_app().is_some(),
         }
+    }
+
+    /// Why this copy can't install an update itself, and what to do instead (macOS; Settings says
+    /// so beside "Download").
+    #[cfg(target_os = "macos")]
+    pub fn why_no_update(&self) -> Option<String> {
+        match &self.sandbox {
+            Some(_) => None,
+            None => platform::app_install().why_not(),
+        }
+    }
+
+    /// This copy is signed ad hoc, so macOS takes an update for a new app and asks for its
+    /// permissions again (macOS; see `platform::ad_hoc_signed`).
+    #[cfg(target_os = "macos")]
+    pub fn ad_hoc_signed(&self) -> bool {
+        self.sandbox.is_none() && platform::ad_hoc_signed()
     }
 
     /// Installs `release`; the answer arrives on the channel once it's installed (Linux) or handed
@@ -1044,11 +1064,20 @@ impl Env {
             let _ = tx.send(Ok(()));
             return rx;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         if let Some(package) = platform::package() {
             let (ctx, release) = (ctx.clone(), release.clone());
             std::thread::spawn(move || {
                 let _ = tx.send(crate::update::package::install(&release, package));
+                ctx.request_repaint();
+            });
+        }
+        // macOS: over RSnip.app, which the library then restarts into, as on Linux.
+        #[cfg(target_os = "macos")]
+        {
+            let (ctx, release) = (ctx.clone(), release.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(platform::install_app_update(&release));
                 ctx.request_repaint();
             });
         }

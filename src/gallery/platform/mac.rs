@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::super::system_info::{self, Host};
-use super::unix::{first_private, home, on_path, private_dir, program, reap, with_clipboard, Package};
+use super::unix::{first_private, home, on_path, private_dir, program, reap, with_clipboard};
 
 /// The id RSnip goes by on macOS (its bundle id, and its LaunchAgent's label).
 const BUNDLE_ID: &str = "io.github.dhiorns15.RSnip";
@@ -143,9 +143,209 @@ pub fn flyout_anchor(_at: Option<(i32, i32)>, _moved_to: Option<(i32, i32)>) -> 
     None
 }
 
-/// A copy on macOS never comes from a Linux package.
-pub fn package() -> Option<Package> {
-    None
+/// How this copy of RSnip is installed, as far as updating it goes: whether it's in an app it
+/// can replace with the new version (see `update::app`), and if not, why not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppInstall {
+    /// In an app it can replace.
+    App(PathBuf),
+    /// In an app macOS runs from a read-only copy somewhere else (Gatekeeper's App Translocation),
+    /// as it does an app opened where it was downloaded; where the app really is isn't known.
+    Translocated(PathBuf),
+    /// In an app on a disk that can't be changed: the disk image, when it's in /Volumes.
+    ReadOnly(PathBuf),
+    /// In an app this user can't change, or in a folder they can't.
+    NotWritable(PathBuf),
+    /// In an app that was moved or renamed after RSnip was opened.
+    Moved(PathBuf),
+    /// Not in an app: the program on its own, as `cargo run` runs it.
+    Standalone,
+}
+
+impl AppInstall {
+    /// For System info's Install line: "RSnip.app", "RSnip.app (from the disk image)", "Standalone"…
+    pub fn describe(&self) -> String {
+        let name = |app: &Path| app.file_name().map_or_else(|| "RSnip.app".into(), |n| n.to_string_lossy().into_owned());
+        match self {
+            AppInstall::App(app) => name(app),
+            AppInstall::Translocated(app) => format!("{} (run by macOS from a read-only copy)", name(app)),
+            AppInstall::ReadOnly(app) if app.starts_with("/Volumes") => format!("{} (from the disk image)", name(app)),
+            AppInstall::ReadOnly(app) => format!("{} (on a disk that can't be changed)", name(app)),
+            AppInstall::NotWritable(app) => format!("{} (you can't change it)", name(app)),
+            AppInstall::Moved(app) => format!("{} (moved since RSnip was opened)", name(app)),
+            AppInstall::Standalone => "Standalone".into(),
+        }
+    }
+
+    /// Why this copy can't update itself, and what to do about it; `None` if it can.
+    pub fn why_not(&self) -> Option<String> {
+        Some(match self {
+            AppInstall::App(_) => return None,
+            AppInstall::Translocated(_) => "macOS runs this copy from a read-only copy of RSnip.app, as it does an app that hasn't been moved since it was downloaded, so it can't update itself. Move RSnip.app to Applications and open it from there.".into(),
+            AppInstall::ReadOnly(app) if app.starts_with("/Volumes") => "RSnip is running from its disk image, which can't be changed, so it can't update itself. Drag RSnip.app to Applications and open it from there.".into(),
+            AppInstall::ReadOnly(app) => format!("{} is on a disk that can't be changed, so RSnip can't update itself.", app.display()),
+            AppInstall::NotWritable(app) => format!("You aren't allowed to change {} (it's another user's, or only an administrator can), so RSnip can't update itself.", app.display()),
+            AppInstall::Moved(_) => "RSnip.app was moved or renamed after RSnip was opened. Quit RSnip and open it again, then update.".into(),
+            AppInstall::Standalone => "This copy of RSnip isn't in RSnip.app, so it can't update itself.".into(),
+        })
+    }
+}
+
+/// The app the program at `exe` is in: `…/<Name>.app/Contents/MacOS/rsnip`.
+fn app_of(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent().filter(|_| exe.file_name().is_some_and(|n| n == "rsnip"))?;
+    let contents = macos.parent().filter(|_| macos.file_name().is_some_and(|n| n == "MacOS"))?;
+    let app = contents.parent().filter(|_| contents.file_name().is_some_and(|n| n == "Contents"))?;
+    app.extension().is_some_and(|ext| ext == "app").then(|| app.to_owned())
+}
+
+/// How the program started from `exe` is installed, if it's at `now` now (as the kernel knows
+/// it, `None` if it can't say), `read_only` says whether a path is on a disk that can't be
+/// changed, and `writable` whether this user may change what's in a folder.
+fn app_install_at(exe: &Path, now: Option<&Path>, read_only: impl Fn(&Path) -> bool, writable: impl Fn(&Path) -> bool) -> AppInstall {
+    let Some(app) = app_of(exe) else { return AppInstall::Standalone };
+    if app.components().any(|c| c.as_os_str() == "AppTranslocation") {
+        AppInstall::Translocated(app)
+    } else if now.is_some_and(|now| now != exe) {
+        AppInstall::Moved(app)
+    } else if read_only(&app) {
+        AppInstall::ReadOnly(app)
+    } else if !writable(&app) || !app.parent().is_some_and(&writable) {
+        // The app's folder too: the app is replaced by renaming it there.
+        AppInstall::NotWritable(app)
+    } else {
+        AppInstall::App(app)
+    }
+}
+
+/// How this copy of RSnip is installed (see `AppInstall`).
+pub fn app_install() -> AppInstall {
+    let Ok(exe) = std::env::current_exe() else { return AppInstall::Standalone };
+    // As the kernel gives it below: links and `.` resolved. Not there any more if it was moved.
+    let exe = exe.canonicalize().unwrap_or(exe);
+    app_install_at(&exe, running_program().as_deref(), on_read_only_disk, may_change)
+}
+
+/// The app an update can replace, if this copy is in one (macOS's counterpart to `package`).
+pub fn replaceable_app() -> Option<PathBuf> {
+    match app_install() {
+        AppInstall::App(app) => Some(app),
+        _ => None,
+    }
+}
+
+/// Where this process's program is now, as the kernel knows it: unlike `current_exe`, which says
+/// where it was started from, this follows the app if it's moved.
+fn running_program() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is as long as it says.
+    let len = unsafe { libc::proc_pidpath(libc::getpid(), buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+fn c_path(path: &Path) -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).ok()
+}
+
+/// Whether `path` is on a disk mounted read-only, as a disk image is.
+fn on_read_only_disk(path: &Path) -> bool {
+    let Some(path) = c_path(path) else { return false };
+    let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path and a statfs to fill in.
+    unsafe { libc::statfs(path.as_ptr(), &mut stats) == 0 && stats.f_flags & libc::MNT_RDONLY as u32 != 0 }
+}
+
+/// Whether this user may change what's in the folder `path`.
+fn may_change(path: &Path) -> bool {
+    // SAFETY: a NUL-terminated path.
+    c_path(path).is_some_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+}
+
+/// Installs `release` over this copy's app, if it's in one it can replace; then asks the
+/// background icon to quit, as the Linux packages do before they replace the program, so that
+/// Settings (or the library, restarting) starts the new one.
+pub fn install_app_update(release: &crate::update::Release) -> Result<(), String> {
+    let install = app_install();
+    let AppInstall::App(app) = &install else { return Err(install.why_not().unwrap_or_default()) };
+    crate::update::app::install(release, app, &runtime_dir().join("update.lock"))?;
+    if super::tray_running() {
+        super::super::background::quit();
+    }
+    Ok(())
+}
+
+/// Whether this program is signed ad hoc (or only by the linker, as `cargo build` signs it).
+/// macOS knows such an app only by its code's hash, so to macOS each new version is a new app,
+/// which asks again for Screen Recording and the other permissions.
+/// It's the running code's signature that's read, as the kernel holds it, not the program on disk,
+/// which an update may have replaced.
+pub fn ad_hoc_signed() -> bool {
+    unsafe extern "C" {
+        fn csops(pid: libc::pid_t, ops: u32, useraddr: *mut libc::c_void, usersize: libc::size_t) -> libc::c_int;
+    }
+    // The process's code signature (the kernel's process status flags don't say ad hoc).
+    const CS_OPS_BLOB: u32 = 10;
+    let pid = unsafe { libc::getpid() };
+    // Asked with room for its header only, the kernel says how long it is.
+    let mut header = [0u8; 8];
+    // SAFETY: each call is given a buffer as long as it says.
+    if unsafe { csops(pid, CS_OPS_BLOB, header.as_mut_ptr().cast(), header.len()) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ERANGE) {
+        return false;
+    }
+    let len = u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    let mut blob = vec![0u8; len.clamp(8, 64 << 20)];
+    unsafe { csops(pid, CS_OPS_BLOB, blob.as_mut_ptr().cast(), blob.len()) == 0 && signature_ad_hoc(&blob) }
+}
+
+/// Whether the code signature `blob` (a SuperBlob of the code directory and the rest) is ad hoc:
+/// a code directory in it has the CS_ADHOC flag.
+fn signature_ad_hoc(blob: &[u8]) -> bool {
+    const SUPERBLOB: u32 = 0xfade_0cc0;
+    const CODE_DIRECTORY: u32 = 0xfade_0c02;
+    const CS_ADHOC: u32 = 0x2;
+    let word = |at: usize| blob.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    if word(0) != Some(SUPERBLOB) {
+        return false;
+    }
+    let count = word(8).unwrap_or(0).min(64) as usize;
+    (0..count).filter_map(|i| word(12 + i * 8 + 4)).any(|offset| {
+        let at = offset as usize;
+        word(at) == Some(CODE_DIRECTORY) && word(at + 12).is_some_and(|flags| flags & CS_ADHOC != 0)
+    })
+}
+
+/// What starts the library from the newly installed app: `open -n` on the app, when RSnip is one.
+/// Through LaunchServices, macOS registers the replaced app afresh (its new Info.plist and
+/// signature) and starts it as an app of its own, the one its permissions are asked for, rather
+/// than as a child of the old one; `-n`, so it starts even while the old one is still quitting.
+/// Not in an app (`cargo run`), the program itself, as on Linux.
+fn library_command() -> Vec<std::ffi::OsString> {
+    match app_of(&program()) {
+        Some(app) => vec!["/usr/bin/open".into(), "-n".into(), app.into_os_string()],
+        None => vec![program().into_os_string()],
+    }
+}
+
+/// Starts the library again once this process has ended: the newly installed app, after an
+/// update (see `library_command`).
+pub fn relaunch_when_closed() {
+    use std::os::unix::process::CommandExt;
+    let wait = r#"pid=$1; shift; while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done; exec "$@""#;
+    let _ = Command::new("/bin/sh").args(["-c", wait, "sh", &std::process::id().to_string()]).args(library_command()).process_group(0).spawn();
+}
+
+/// Starts the library from the newly installed app, after an update (from Settings, when the
+/// library isn't open: it needn't wait for Settings to close).
+pub fn start_updated_library() {
+    use std::os::unix::process::CommandExt;
+    let command = library_command();
+    reap(Command::new(&command[0]).args(&command[1..]).process_group(0).spawn());
 }
 
 /// There are no GNOME settings on macOS.
@@ -382,7 +582,7 @@ pub fn host() -> Host {
         threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
         memory: sysctl_u64(c"hw.memsize"),
         memory_available: memory_available(),
-        install: "Standalone".into(),
+        install: app_install().describe(),
         program: std::env::current_exe().ok(),
         settings: system_info::tidy_path(&settings_path(), Some(&home)),
         font: font_path(),
@@ -509,6 +709,64 @@ pub fn read_words() -> Option<super::super::env::ReadWords> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_an_app_it_can_update_from_one_it_cant() {
+        let at = |exe: &str| app_install_at(Path::new(exe), Some(Path::new(exe)), |p| p.starts_with("/Volumes"), |p| !p.starts_with("/Library"));
+        let app = |path: &str| PathBuf::from(path);
+        assert_eq!(at("/Applications/RSnip.app/Contents/MacOS/rsnip"), AppInstall::App(app("/Applications/RSnip.app")));
+        assert_eq!(at("/Users/a/Applications/RSnip.app/Contents/MacOS/rsnip"), AppInstall::App(app("/Users/a/Applications/RSnip.app")));
+        assert_eq!(at("/Users/a/My Apps/RSnip.app/Contents/MacOS/rsnip"), AppInstall::App(app("/Users/a/My Apps/RSnip.app")));
+        assert_eq!(at("/Applications/RSnip 2.app/Contents/MacOS/rsnip"), AppInstall::App(app("/Applications/RSnip 2.app")));
+        let translocated = "/private/var/folders/zz/abc/T/AppTranslocation/0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0/d/RSnip.app";
+        assert_eq!(at(&format!("{translocated}/Contents/MacOS/rsnip")), AppInstall::Translocated(app(translocated)));
+        assert_eq!(at("/Volumes/RSnip/RSnip.app/Contents/MacOS/rsnip"), AppInstall::ReadOnly(app("/Volumes/RSnip/RSnip.app")));
+        assert_eq!(at("/Library/Apps/RSnip.app/Contents/MacOS/rsnip"), AppInstall::NotWritable(app("/Library/Apps/RSnip.app")));
+        for standalone in ["/Users/a/rust-screenshot/target/debug/rsnip", "/usr/local/bin/rsnip", "/Applications/RSnip.app/Contents/MacOS/other", "/Applications/RSnip/Contents/MacOS/rsnip", "rsnip"] {
+            assert_eq!(at(standalone), AppInstall::Standalone, "{standalone}");
+        }
+        // Moved or renamed since it was started.
+        let moved = app_install_at(Path::new("/Applications/RSnip.app/Contents/MacOS/rsnip"), Some(Path::new("/Applications/Old/RSnip.app/Contents/MacOS/rsnip")), |_| false, |_| true);
+        assert_eq!(moved, AppInstall::Moved(app("/Applications/RSnip.app")));
+        let unknown = app_install_at(Path::new("/Applications/RSnip.app/Contents/MacOS/rsnip"), None, |_| false, |_| true);
+        assert_eq!(unknown, AppInstall::App(app("/Applications/RSnip.app")));
+        // The folder it's in has to be writable too: the app is replaced there.
+        let folder = app_install_at(Path::new("/Applications/RSnip.app/Contents/MacOS/rsnip"), None, |_| false, |p| p != Path::new("/Applications"));
+        assert_eq!(folder, AppInstall::NotWritable(app("/Applications/RSnip.app")));
+
+        let described: Vec<String> = [at("/Applications/RSnip 2.app/Contents/MacOS/rsnip"), at("/Volumes/RSnip/RSnip.app/Contents/MacOS/rsnip"), at(&format!("{translocated}/Contents/MacOS/rsnip")), at("/Library/Apps/RSnip.app/Contents/MacOS/rsnip"), moved.clone(), AppInstall::ReadOnly(app("/Network/RSnip.app")), AppInstall::Standalone].iter().map(AppInstall::describe).collect();
+        assert_eq!(described, ["RSnip 2.app", "RSnip.app (from the disk image)", "RSnip.app (run by macOS from a read-only copy)", "RSnip.app (you can't change it)", "RSnip.app (moved since RSnip was opened)", "RSnip.app (on a disk that can't be changed)", "Standalone"]);
+        assert_eq!(at("/Applications/RSnip.app/Contents/MacOS/rsnip").why_not(), None);
+        assert_eq!(at("/Volumes/RSnip/RSnip.app/Contents/MacOS/rsnip").why_not().unwrap(), "RSnip is running from its disk image, which can't be changed, so it can't update itself. Drag RSnip.app to Applications and open it from there.");
+        assert_eq!(at("/Library/Apps/RSnip.app/Contents/MacOS/rsnip").why_not().unwrap(), "You aren't allowed to change /Library/Apps/RSnip.app (it's another user's, or only an administrator can), so RSnip can't update itself.");
+        assert!(at(&format!("{translocated}/Contents/MacOS/rsnip")).why_not().unwrap().ends_with("Move RSnip.app to Applications and open it from there."));
+        assert_eq!(AppInstall::Standalone.why_not().unwrap(), "This copy of RSnip isn't in RSnip.app, so it can't update itself.");
+        // This test's program isn't in an app.
+        assert_eq!(app_install(), AppInstall::Standalone);
+        assert_eq!(replaceable_app(), None);
+    }
+
+    #[test]
+    fn knows_a_disk_that_cant_be_changed_and_a_folder_that_can() {
+        // The system's own volume is mounted read-only.
+        assert!(on_read_only_disk(Path::new("/System")));
+        let temp = std::env::temp_dir();
+        assert!(!on_read_only_disk(&temp) && may_change(&temp));
+        assert!(!may_change(Path::new("/System")) && !may_change(Path::new("/no/such/folder")));
+        assert_eq!(running_program(), std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()));
+    }
+
+    #[test]
+    fn knows_it_is_signed_ad_hoc() {
+        // As cargo builds it: signed by the linker, ad hoc.
+        assert!(ad_hoc_signed());
+        // A SuperBlob of one code directory, its flags 12 bytes in: ad hoc, then with a
+        // certificate (no CS_ADHOC: the runtime flag only).
+        let blob = |flags: u32| [0xfade_0cc0u32, 36, 1, 0, 20, 0xfade_0c02, 16, 0x20400, flags].iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+        assert!(signature_ad_hoc(&blob(0x2)) && signature_ad_hoc(&blob(0x20002)));
+        assert!(!signature_ad_hoc(&blob(0x10000)));
+        assert!(!signature_ad_hoc(&blob(0x2)[..30]) && !signature_ad_hoc(b"") && !signature_ad_hoc(&[0xff; 64]));
+    }
 
     #[test]
     fn keeps_its_files_in_application_support_and_tests_keep_theirs_elsewhere() {
