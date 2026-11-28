@@ -1,4 +1,4 @@
-//! Picking the part of the screen to record or capture, on Linux: a full-screen window showing a
+//! Picking the part of the screen to record or capture, on Linux and macOS: a full-screen window showing a
 //! frame of the screen to drag a rectangle on. `rsnip --pick-area <frame.png> [capture|text|scroll]`
 //! prints the area in the frame's pixels as "x y width height", or nothing if it was cancelled.
 //!
@@ -71,10 +71,29 @@ pub fn run(frame: &Path, purpose: Purpose) -> Option<Area> {
         ..Default::default()
     };
     let app = Box::new(move |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> { Ok(Box::new(Picker::new(&cc.egui_ctx, &image, purpose, result))) });
+    #[cfg(target_os = "macos")]
+    let app = over_the_display(frame, &mut options, app);
     super::platform::launch_options(super::platform::Role::Picker, &mut options);
     eframe::run_native("RSnip area", options, app).ok()?;
     let area = picked.lock().ok()?.take();
     area
+}
+
+/// On macOS the window covers the display the frame came from (see `mac::screen::frame_name`), its
+/// menu bar and Dock too, rather than going full screen, which would slide it into a Space of its
+/// own: borderless, above everything, the frame pixel for pixel. Native full screen if there's no
+/// display to be found.
+#[cfg(target_os = "macos")]
+fn over_the_display(frame: &Path, options: &mut eframe::NativeOptions, app: eframe::AppCreator<'static>) -> eframe::AppCreator<'static> {
+    use crate::mac::{app, screen};
+    let Some(display) = screen::display_of_frame(frame) else { return app };
+    options.viewport = app::covering(options.viewport.clone(), &display);
+    Box::new(move |cc| {
+        if let Some(window) = app::ns_window(cc) {
+            app::cover(&window, &display);
+        }
+        app(cc)
+    })
 }
 
 struct Picker {
@@ -181,7 +200,12 @@ impl eframe::App for Picker {
 
         let hint = format!("Drag over {}   ·   Enter: the whole screen   ·   Esc: cancel", self.purpose.what());
         let galley = painter.layout_no_wrap(hint,FontId::proportional(16.0), Color32::WHITE);
-        let pill = Rect::from_center_size(Pos2::new(screen.center().x, screen.min.y + 40.0), galley.size() + Vec2::new(32.0, 16.0));
+        #[cfg(not(target_os = "macos"))]
+        let hint_y = screen.min.y + 40.0;
+        // Below a MacBook's notch, which the window reaches up to.
+        #[cfg(target_os = "macos")]
+        let hint_y = screen.min.y + 40.0 + crate::mac::app::ns_window(_frame).map_or(0.0, |w| crate::mac::app::notch_height(&w));
+        let pill = Rect::from_center_size(Pos2::new(screen.center().x, hint_y), galley.size() + Vec2::new(32.0, 16.0));
         painter.rect_filled(pill, CornerRadius::same(20), Color32::from_black_alpha(200));
         painter.galley(pill.center() - galley.size() / 2.0, galley, Color32::WHITE);
 
@@ -240,6 +264,28 @@ mod tests {
         h.step();
         h.step();
         assert_eq!(*picked.lock().unwrap(), Some(Area { x: 200, y: 100, width: 600, height: 400 }));
+    }
+
+    /// A window exactly over a Retina display (as on macOS) shows its frame one pixel to a pixel, so
+    /// a drag is measured in the screen's own pixels.
+    #[test]
+    fn picks_pixel_for_pixel_over_a_retina_display() {
+        let picked = Arc::new(Mutex::new(None));
+        let result = picked.clone();
+        let image = image::RgbaImage::from_pixel(3274, 2048, image::Rgba([40, 80, 160, 255]));
+        let mut h = Harness::builder().with_size(Vec2::new(1637.0, 1024.0)).with_pixels_per_point(2.0).build_eframe(move |cc| Picker::new(&cc.egui_ctx, &image, Purpose::Capture, result));
+        h.step();
+        h.hover_at(Pos2::new(100.5, 50.0));
+        h.drag_at(Pos2::new(100.5, 50.0));
+        h.step();
+        for x in [200.0, 300.0] {
+            h.hover_at(Pos2::new(x, 250.5));
+            h.step();
+        }
+        h.drop_at(Pos2::new(300.0, 250.5));
+        h.step();
+        h.step();
+        assert_eq!(*picked.lock().unwrap(), Some(Area { x: 201, y: 100, width: 399, height: 401 }), "points times two");
     }
 
     /// A 4K or Retina screen is wider than the 2048 egui allows a texture before its first frame.
