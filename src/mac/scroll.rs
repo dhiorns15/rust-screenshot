@@ -610,7 +610,9 @@ app.run()
         let over = screen.read(area).unwrap();
         screen.move_pointer((x + w - 6.0, y + h / 2.0)).unwrap();
         std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
         let aside = screen.read(area).unwrap();
+        eprintln!("reading {}×{} pixels took {:?}", area.width, area.height, started.elapsed());
         screen.move_pointer(back).unwrap();
         let now = screen.pointer();
         eprintln!("the pointer was at {back:?}, is back at {now:?}");
