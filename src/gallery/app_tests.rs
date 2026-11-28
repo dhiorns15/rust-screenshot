@@ -1665,11 +1665,6 @@ fn recordings_are_saved_in_the_other_format() {
     click(&mut h, "Recording z");
     wait_for_frame(&mut h);
     click(&mut h, "Save as MP4…");
-    // macOS has no H.264 encoder for it yet, and fails before there's anything to see.
-    #[cfg(target_os = "macos")]
-    if let Some(why) = h.state().status.as_ref().and_then(|(text, _)| text.strip_prefix("Couldn't save the MP4: ")) {
-        return crate::testing::skipped(why);
-    }
     assert!(disabled(&h, "Save as MP4…"), "one at a time");
     // Stopped, it leaves nothing.
     let stopped = h.state().converting.is_some();
