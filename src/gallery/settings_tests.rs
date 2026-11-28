@@ -400,7 +400,7 @@ fn checks_for_updates_and_offers_the_new_version() {
     click(&mut h, "Check now");
     assert!(h.query_by_label_contains("You have the latest version").is_some());
 
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     h.state().env.sandboxed().latest = Some(release);
     click(&mut h, "Check now");
     assert!(h.query_by_label_contains("RSnip 99.0.0 is available").is_some());
@@ -420,7 +420,7 @@ fn release_candidates_are_opt_in() {
 fn installs_an_update_and_restarts_into_it() {
     let mut h = settings("settings-install", |env| env.sandboxed().can_install = true);
     open(&mut h, Section::Updates);
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     h.state().env.sandboxed().latest = Some(release);
     click(&mut h, "Check now");
     click(&mut h, "Install");
@@ -438,7 +438,7 @@ fn installs_an_update_and_restarts_into_it() {
 
 #[test]
 fn brings_the_background_icon_back_after_installing_an_update() {
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     let mut h = settings("settings-install-tray", |env| {
         env.tray_app = cfg!(windows);
         env.sandboxed().can_install = true;
@@ -458,7 +458,7 @@ fn brings_the_background_icon_back_after_installing_an_update() {
 
 #[test]
 fn another_launch_switches_the_open_window_to_its_section() {
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     let mut h = settings("settings-requests", |env| env.sandboxed().latest = Some(release));
     let request_file = h.state().env.settings_request_file.clone();
     let ask = |h: &mut Harness<SettingsApp>, request: &str| {
