@@ -120,6 +120,8 @@ objc2-user-notifications = "0.3"
 objc2-application-services = "0.3"
 security-framework = "3"
 global-hotkey = "0.10"
+# eframe's winit, named so its macOS event-loop options (the activation policy) can be set.
+winit = { version = "0.30", default-features = false }
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["eframe"] }
