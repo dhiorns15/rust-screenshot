@@ -1170,8 +1170,12 @@ mod tests {
     fn hands_the_connection_over_as_fd_3() {
         use std::os::fd::FromRawFd;
         let mut fds = [0 as libc::c_int; 2];
-        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // Not `pipe2`, which macOS doesn't have.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         let [r, w] = fds;
+        for fd in fds {
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
+        }
         let cloexec = |fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC != 0;
         // A program gets it as 3 (cat reads it there), and the copy here is as it was.
         let mut cat = Command::new("cat");

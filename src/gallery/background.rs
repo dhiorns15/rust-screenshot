@@ -215,7 +215,8 @@ pub fn run(first: Option<Command>) {
             Some(Command::RecordScreen) => active = start_recording(false),
             Some(Command::RecordArea) => active = start_recording(true),
             Some(Command::StopRecording) => finish(active.take()),
-            Some(Command::Capture(capture)) => holding |= screenshot::take(capture),
+            // macOS keeps what was copied itself, so there's nothing to stay for there.
+            Some(Command::Capture(capture)) => holding |= screenshot::take(capture) && !cfg!(target_os = "macos"),
             None => {}
         }
         // Stopped by the desktop (the shared window closed, say), or too long.
@@ -338,6 +339,15 @@ pub(super) fn tell_library(request: &str) {
 
 /// A desktop notification; nothing if the desktop has none.
 pub(super) fn notify(summary: &str, body: &str) {
+    if cfg!(target_os = "macos") {
+        // No D-Bus there: AppleScript shows it, given the words as arguments so nothing in them
+        // is read as script.
+        let script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
+        let mut osascript = std::process::Command::new("osascript");
+        osascript.args(script.iter().flat_map(|line| ["-e", line])).args([summary, body]);
+        let _ = osascript.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        return;
+    }
     let Ok(conn) = zbus::blocking::Connection::session() else { return };
     let hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
     let _ = conn.call_method(

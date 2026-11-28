@@ -77,7 +77,9 @@ pub fn run(frame: &Path, purpose: Purpose) -> Option<Area> {
 }
 
 struct Picker {
-    texture: egui::TextureHandle,
+    /// The frame, until it's first shown (see `shown_frame`).
+    frame: Option<image::RgbaImage>,
+    texture: Option<egui::TextureHandle>,
     /// The frame's size in pixels.
     size: Vec2,
     /// Where the drag started, in frame pixels.
@@ -87,10 +89,20 @@ struct Picker {
 }
 
 impl Picker {
-    fn new(ctx: &egui::Context, image: &image::RgbaImage, purpose: Purpose, picked: Arc<Mutex<Option<Area>>>) -> Picker {
-        let size = [image.width() as usize, image.height() as usize];
-        let texture = ctx.load_texture("frame", egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), TextureOptions::LINEAR);
-        Picker { texture, size: Vec2::new(size[0] as f32, size[1] as f32), start: None, purpose, picked }
+    fn new(_ctx: &egui::Context, image: &image::RgbaImage, purpose: Purpose, picked: Arc<Mutex<Option<Area>>>) -> Picker {
+        Picker { frame: Some(image.clone()), texture: None, size: Vec2::new(image.width() as f32, image.height() as f32), start: None, purpose, picked }
+    }
+
+    /// The frame as a texture, made when first shown: only then does egui know how large a texture
+    /// the GPU takes (before, it assumes 2048, less than a 4K or Retina screen is wide). One larger
+    /// still is shown smaller; areas are picked in the frame's own pixels all the same.
+    fn shown_frame(&mut self, ctx: &egui::Context) -> egui::TextureId {
+        if let Some(frame) = self.frame.take() {
+            let frame = fitting(frame, ctx.input(|i| i.max_texture_side) as u32);
+            let size = [frame.width() as usize, frame.height() as usize];
+            self.texture = Some(ctx.load_texture("frame", egui::ColorImage::from_rgba_unmultiplied(size, frame.as_raw()), TextureOptions::LINEAR));
+        }
+        self.texture.as_ref().expect("made from the frame").id()
     }
 
     fn finish(&self, ctx: &egui::Context, area: Option<Area>) {
@@ -99,6 +111,16 @@ impl Picker {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
+}
+
+/// `frame`, made smaller if need be to have no side over `max`.
+fn fitting(frame: image::RgbaImage, max: u32) -> image::RgbaImage {
+    let longest = frame.width().max(frame.height());
+    if longest <= max || max == 0 {
+        return frame;
+    }
+    let side = |s: u32| ((u64::from(s) * u64::from(max) / u64::from(longest)) as u32).max(1);
+    image::imageops::resize(&frame, side(frame.width()), side(frame.height()), image::imageops::FilterType::Triangle)
 }
 
 /// The selection between two points in frame pixels, inside the frame.
@@ -115,6 +137,7 @@ pub fn area_between(a: Pos2, b: Pos2, size: Vec2) -> Option<Area> {
 impl eframe::App for Picker {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let frame = self.shown_frame(&ctx);
         let screen = ui.max_rect();
         // The frame fitted to the window.
         let scale = (screen.width() / self.size.x).min(screen.height() / self.size.y);
@@ -125,7 +148,7 @@ impl eframe::App for Picker {
         let response = ui.allocate_rect(screen, Sense::drag());
         let painter = ui.painter();
         painter.rect_filled(screen, 0.0, Color32::BLACK);
-        painter.image(self.texture.id(), shown, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        painter.image(frame, shown, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
 
         if response.drag_started() {
@@ -216,6 +239,27 @@ mod tests {
         h.step();
         h.step();
         assert_eq!(*picked.lock().unwrap(), Some(Area { x: 200, y: 100, width: 600, height: 400 }));
+    }
+
+    /// A 4K or Retina screen is wider than the 2048 egui allows a texture before its first frame.
+    #[test]
+    fn shows_a_frame_wider_than_egui_first_allows() {
+        let picked = Arc::new(Mutex::new(None));
+        let result = picked.clone();
+        let image = image::RgbaImage::from_pixel(3840, 2160, image::Rgba([40, 80, 160, 255]));
+        let mut h = Harness::builder().with_size(Vec2::new(960.0, 540.0)).build_eframe(move |cc| Picker::new(&cc.egui_ctx, &image, Purpose::Capture, result));
+        h.step();
+        h.key_press(Key::Enter);
+        h.step();
+        assert_eq!(*picked.lock().unwrap(), Some(Area { x: 0, y: 0, width: 3840, height: 2160 }), "in the frame's own pixels");
+    }
+
+    #[test]
+    fn shrinks_a_frame_only_when_the_gpu_takes_less() {
+        let frame = || image::RgbaImage::new(4000, 1000);
+        assert_eq!(fitting(frame(), 8192).dimensions(), (4000, 1000));
+        assert_eq!(fitting(frame(), 2000).dimensions(), (2000, 500));
+        assert_eq!(fitting(image::RgbaImage::new(1000, 4000), 2000).dimensions(), (500, 2000));
     }
 
     #[test]

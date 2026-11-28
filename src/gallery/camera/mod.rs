@@ -824,8 +824,9 @@ impl Bubble {
     fn spawn(launch: &Launch, ctx: Option<egui::Context>, lag: Option<Arc<AtomicU32>>) -> Bubble {
         let said = Arc::new(Mutex::new(Said::default()));
         let mut command = command(launch);
-        // And if the recorder goes without closing it (killed, say), it goes too.
-        #[cfg(not(windows))]
+        // And if the recorder goes without closing it (killed, say), it goes too. Only Linux can
+        // ask for that.
+        #[cfg(target_os = "linux")]
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut command, || {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);

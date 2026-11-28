@@ -150,6 +150,9 @@ fn scrolled() -> Result<Option<RgbaImage>, String> {
 /// minute to), so then it's read from the X server on an X11 desktop, or taken from a screen the
 /// desktop's picker shares, as for recording. Once it has refused it isn't asked again.
 fn grab() -> Result<Option<RgbaImage>, String> {
+    if cfg!(target_os = "macos") {
+        return from_screencapture().map(Some);
+    }
     let x11 = x11();
     let refused = if REFUSED.load(Ordering::Relaxed) {
         "it refused before".to_string()
@@ -170,6 +173,34 @@ fn grab() -> Result<Option<RgbaImage>, String> {
         return Ok(None);
     };
     recorder::snapshot(&cast).map(Some)
+}
+
+/// The main screen from macOS's own `screencapture`, which has no portal or X server to ask: it
+/// writes a file, read like the portal's (see `load`).
+fn from_screencapture() -> Result<RgbaImage, String> {
+    let file = platform::runtime_dir().join(format!("screen-{}.png", std::process::id()));
+    // Without its camera sound (`-x`), and as a PNG whatever the Mac's own screenshots are.
+    let out = std::process::Command::new("screencapture")
+        .args(["-x", "-t", "png"])
+        .arg(&file)
+        .output()
+        .map_err(|e| format!("Couldn't run screencapture ({e})"))?;
+    if !out.status.success() || !file.exists() {
+        let _ = std::fs::remove_file(&file);
+        return Err(screencapture_failure(String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    load(&file)
+}
+
+/// Why `screencapture` took nothing, from what it `said`: most often the app RSnip was started
+/// from hasn't been allowed to record the screen.
+fn screencapture_failure(said: &str) -> String {
+    let allow = "Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Screen & System Audio Recording.";
+    if said.is_empty() {
+        format!("macOS didn't take it. {allow}")
+    } else {
+        format!("macOS didn't take it ({said}). {allow}")
+    }
 }
 
 /// The portal refused a screenshot (or took too long to answer), so it isn't asked again.
@@ -399,6 +430,25 @@ mod tests {
         assert!(crate::options::saved_to_by_rsnip(&dir), "{} is named as RSnip names screenshots", path.display());
         assert_eq!(image::open(&path).unwrap().to_rgba8(), image, "as it was taken");
         assert_ne!(save_png(&image, &dir).unwrap(), path, "the next one is another file");
+    }
+
+    #[test]
+    fn says_how_to_allow_screen_recording_when_macos_takes_nothing() {
+        let quiet = screencapture_failure("");
+        assert!(quiet.starts_with("macOS didn't take it. Allow RSnip"), "{quiet}");
+        let said = screencapture_failure("could not create image from display");
+        assert!(said.starts_with("macOS didn't take it (could not create image from display). Allow RSnip"), "{said}");
+    }
+
+    /// Needs a screen, and leave to record it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "takes a real screenshot"]
+    fn takes_the_screen_with_screencapture() {
+        let screen = from_screencapture().unwrap();
+        assert!(screen.width() > 0 && screen.height() > 0);
+        let left = platform::runtime_dir().join(format!("screen-{}.png", std::process::id()));
+        assert!(!left.exists(), "the file is deleted once read");
     }
 
     #[test]
