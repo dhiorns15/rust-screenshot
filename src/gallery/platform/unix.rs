@@ -670,8 +670,19 @@ pub fn has_recycle_bin(_dir: &Path) -> bool {
 }
 
 /// Moves a file to the Trash.
+#[cfg(not(target_os = "macos"))]
 pub fn recycle(path: &Path) -> bool {
     trash::delete(path).is_ok()
+}
+
+/// Moves a file to the Trash, through `NSFileManager`: the `trash` crate's default asks Finder,
+/// which needs permission to automate it and plays Finder's sound.
+#[cfg(target_os = "macos")]
+pub fn recycle(path: &Path) -> bool {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut trash = trash::TrashContext::default();
+    trash.set_delete_method(DeleteMethod::NsFileManager);
+    trash.delete(path).is_ok()
 }
 
 /// A folder starting with a dot is already hidden.
