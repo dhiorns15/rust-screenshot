@@ -13,7 +13,9 @@ use std::time::SystemTime;
 use image::RgbaImage;
 
 // The folders these live in are each system's own (see `linux` and `mac`).
-use super::{legacy_save_folder, runtime_dir, settings_path};
+#[cfg(not(target_os = "macos"))]
+use super::legacy_save_folder;
+use super::{runtime_dir, settings_path};
 
 /// Pinning and dragging files out are Windows-only.
 pub const EXTRAS: bool = false;
@@ -196,6 +198,11 @@ pub use crate::update::package::Package;
 /// `options::save_folder`).
 pub fn screenshots_dir() -> PathBuf {
     let chosen = text_setting(crate::options::SAVE_FOLDER);
+    // macOS has no folder RSnip saved to before there was a choice (`legacy_save_folder` is where
+    // macOS saves its own screenshots there): the chosen one, else ~/RSnip.
+    #[cfg(target_os = "macos")]
+    return chosen.filter(|c| !c.trim().is_empty()).map_or_else(|| home().join("RSnip"), PathBuf::from);
+    #[cfg(not(target_os = "macos"))]
     crate::options::save_folder(chosen, legacy_save_folder(), &home(), |dir| set_text_setting(crate::options::SAVE_FOLDER, &dir.to_string_lossy()))
 }
 
@@ -670,8 +677,19 @@ pub fn has_recycle_bin(_dir: &Path) -> bool {
 }
 
 /// Moves a file to the Trash.
+#[cfg(not(target_os = "macos"))]
 pub fn recycle(path: &Path) -> bool {
     trash::delete(path).is_ok()
+}
+
+/// Moves a file to the Trash, through `NSFileManager`: the `trash` crate's default asks Finder,
+/// which needs permission to automate it and plays Finder's sound.
+#[cfg(target_os = "macos")]
+pub fn recycle(path: &Path) -> bool {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut trash = trash::TrashContext::default();
+    trash.set_delete_method(DeleteMethod::NsFileManager);
+    trash.delete(path).is_ok()
 }
 
 /// A folder starting with a dot is already hidden.

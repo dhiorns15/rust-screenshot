@@ -335,23 +335,25 @@ impl Env {
         let previous = match (&self.sandbox, remembered) {
             (_, Some(dir)) => Some(dir),
             (Some(_), None) => None,
+            // On macOS that's where macOS saves its own screenshots, never RSnip's (see `screenshots_dir`).
+            (None, None) if cfg!(target_os = "macos") => None,
             (None, None) => Some(platform::legacy_save_folder()).filter(|d| crate::options::saved_to_by_rsnip(d)),
         };
         previous.filter(|d| *d != self.dir)
     }
 
-    /// Where the desktop's own screenshot tool saves, when screenshots come from it (Linux).
+    /// Where the desktop's own screenshot tool saves, when screenshots come from it (Linux), or
+    /// where macOS saves its own.
     pub fn desktop_screenshots(&self) -> Option<PathBuf> {
         match &self.sandbox {
             Some(s) => s.borrow().desktop_screenshots.clone(),
-            // macOS's own tool saves elsewhere, and isn't brought in yet (P1).
-            None if cfg!(windows) || cfg!(target_os = "macos") => None,
+            None if cfg!(windows) => None,
             None => Some(platform::legacy_save_folder()),
         }
     }
 
-    /// Moves new screenshots from the desktop's screenshot tool into this folder, if it's another
-    /// (Linux; see `bring_in`); how many moved.
+    /// Moves new screenshots from the desktop's screenshot tool (or macOS's) into this folder, if
+    /// it's another (see `bring_in`); how many moved.
     #[cfg(not(windows))]
     pub fn bring_in_screenshots(&self) -> usize {
         let Some(from) = self.desktop_screenshots() else { return 0 };

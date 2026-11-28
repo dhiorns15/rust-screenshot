@@ -24,9 +24,14 @@ pub const SEEN_SETTING: &str = "CrashSeen";
 /// doesn't write another.
 static REPORTED: AtomicBool = AtomicBool::new(false);
 
-/// Where reports are written: `%LOCALAPPDATA%\RSnip\crashes`, or `~/.local/state/rsnip/crashes`.
+/// Where reports are written: `%LOCALAPPDATA%\RSnip\crashes`, or `~/.local/state/rsnip/crashes`
+/// (on macOS `~/Library/Application Support/RSnip/crashes`).
 pub fn dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = crate::gallery::support_dir();
+    #[cfg(not(target_os = "macos"))]
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    #[cfg(not(target_os = "macos"))]
     let base = if cfg!(windows) {
         var("LOCALAPPDATA").map(|d| d.join("RSnip"))
     } else {
