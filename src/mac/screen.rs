@@ -68,7 +68,6 @@ impl Display {
 
     /// `area` (in this display's pixels) in points from its top left corner, which is how
     /// ScreenCaptureKit takes a part of it.
-    #[cfg_attr(not(test), allow(dead_code))] // P12's scrolling capture takes parts.
     fn points(&self, area: Area) -> CGRect {
         let at = |pixels: u32| f64::from(pixels) / self.scale;
         CGRect::new(CGPoint::new(at(area.x), at(area.y)), CGSize::new(at(area.width), at(area.height)))
@@ -249,7 +248,6 @@ impl Source {
     }
 
     /// The part `area` (in the display's pixels) of the display, pixel for pixel.
-    #[cfg_attr(not(test), allow(dead_code))] // For P12's scrolling capture.
     pub fn capture_rect(&self, area: Area) -> Result<RgbaImage, String> {
         let (width, height) = self.display.pixels;
         if area.width == 0 || area.height == 0 || area.x.saturating_add(area.width) > width || area.y.saturating_add(area.height) > height {
@@ -304,7 +302,7 @@ pub fn capture(display: &Display) -> Result<RgbaImage, String> {
 
 /// The part `area` (in `display`'s pixels) of `display`. Each call looks the display up again; keep
 /// a `Source` to take many.
-#[cfg_attr(not(test), allow(dead_code))] // For P12's scrolling capture.
+#[cfg_attr(not(test), allow(dead_code))] // The scrolling capture keeps a `Source` instead.
 pub fn capture_rect(display: &Display, area: Area) -> Result<RgbaImage, String> {
     Source::new(display)?.capture_rect(area)
 }
