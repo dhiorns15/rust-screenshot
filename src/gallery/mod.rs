@@ -1811,11 +1811,21 @@ pub fn open_system_info() {
     platform::open_settings(true);
 }
 
-/// Saves RSnip's icon as a PNG, for the menu entry installer/linux/install.sh writes.
+/// Saves RSnip's icon as a PNG: 256 pixels across, for the menu entry installer/linux/install.sh
+/// writes, or `pixels` across. On macOS a size draws it as macOS app icons are drawn, for the
+/// app's .icns (installer/macos/build.sh); see `icon_art::render_mac`.
 #[cfg(not(windows))]
-pub fn write_icon(path: &Path) -> Result<(), String> {
-    let size = 256;
-    let rgba: Vec<u8> = crate::icon_art::render(size).chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+pub fn write_icon(path: &Path, pixels: Option<u32>) -> Result<(), String> {
+    let size = match pixels {
+        None => 256,
+        Some(n @ 1..=2048) => n as i32,
+        Some(n) => return Err(format!("{n} pixels is no size for an icon (1 to 2048)")),
+    };
+    #[cfg(target_os = "macos")]
+    let bgra = if pixels.is_some() { crate::icon_art::render_mac(size) } else { crate::icon_art::render(size) };
+    #[cfg(not(target_os = "macos"))]
+    let bgra = crate::icon_art::render(size);
+    let rgba: Vec<u8> = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     image::save_buffer(path, &rgba, size as u32, size as u32, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
 }
 
