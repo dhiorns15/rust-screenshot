@@ -273,9 +273,20 @@ fn choose(mtm: objc2::MainThreadMarker, title: &str, folder: Option<&Path>, exte
     path.map(Some).ok_or_else(|| "macOS didn't say what was chosen".to_owned())
 }
 
-/// The font for text annotations: none of the system's yet (P1), so the one egui bundles.
+/// The font for text annotations.
 pub fn font_bytes() -> Option<Vec<u8>> {
-    None
+    std::fs::read(font_path()?).ok()
+}
+
+/// The fonts text annotations are drawn in, the first there: Arial Bold, closest to the semibold
+/// the other systems use (it lacks only odd symbols like ✓), then SF, the system font, which has
+/// them but is a variable font, read at its default weight, regular, which is thin on a screenshot.
+const FONTS: [&str; 3] = ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Geneva.ttf"];
+
+/// The annotation font: one file (collections, `.ttc`, can't be handed to egui and `ab_glyph` as
+/// bytes alike) closest to the semibold sans-serif the other systems use.
+fn font_path() -> Option<PathBuf> {
+    FONTS.iter().map(PathBuf::from).find(|f| f.is_file())
 }
 
 /// The programs RSnip runs here: checking for updates, and pushing over SFTP and SMB.
@@ -366,5 +377,15 @@ mod tests {
         assert_eq!(extensions("*.sxcu"), ["sxcu"]);
         assert_eq!(extensions("*.jpg;*.jpeg"), ["jpg", "jpeg"]);
         assert!(extensions("*").is_empty() && extensions("*.t*t").is_empty());
+    }
+
+    #[test]
+    fn the_annotation_font_has_what_annotations_are_written_with() {
+        use ab_glyph::Font;
+        let font = ab_glyph::FontVec::try_from_vec(font_bytes().expect("a font")).unwrap();
+        // Arial Bold has no ✓, which shows as a box (in the preview too).
+        for c in "AZaz09 .,:;!?'\"()[]{}&@#%*+-=/<>€£$©°±×÷–—‘’“”…•→←↑↓".chars() {
+            assert_ne!(font.glyph_id(c).0, 0, "{c:?} in {:?}", font_path());
+        }
     }
 }
