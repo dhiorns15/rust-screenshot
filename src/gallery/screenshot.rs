@@ -362,7 +362,7 @@ fn deliver(image: &RgbaImage) -> bool {
     let (save, edit, tell) = (options::SAVE_TO_FOLDER.read(get), options::OPEN_EDITOR.read(get), options::NOTIFY.read(get));
     if !save && !edit {
         if copied && tell {
-            notify("Screenshot copied", "Paste it anywhere with Ctrl+V.");
+            notify("Screenshot copied", &platform::keys("Paste it anywhere with Ctrl+V."));
         }
         return copied;
     }
