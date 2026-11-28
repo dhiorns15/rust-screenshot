@@ -119,7 +119,7 @@ pub fn take(capture: Capture) -> bool {
         tell_library("--show");
     }
     match image {
-        // Tesseract is only needed for text: a QR code is read without it.
+        // Text recognition (Tesseract, on Linux) is only needed for text: a QR code is read without it.
         Ok(Some(image)) if capture.mode == Mode::Text => copy_text(&image, platform::read_words().as_ref()),
         Ok(Some(image)) => deliver(&image),
         Ok(None) => false,
@@ -402,14 +402,21 @@ fn write_png(image: &RgbaImage, path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Can't encode PNG: {e}"))
 }
 
-/// The QR codes in `image`, or else the text `read` recognises in it (`None`: Tesseract isn't
-/// installed).
+/// The QR codes in `image`, or else the text `read` recognises in it (`None`: there's no text
+/// recognition, which on Linux means Tesseract isn't installed).
 fn read_area(image: &RgbaImage, read: Option<&ReadWords>) -> Result<qr::Found, String> {
     qr::code_or_text(qr::find_in_rgba(image), || match read {
         Some(read) => read(image).map(|found| words::text(&found)),
-        None => Err("Copying text needs Tesseract: install the tesseract-ocr package".into()),
+        None => Err(NO_TEXT_RECOGNITION.into()),
     })
 }
+
+/// Why text can't be read when there's nothing to read it.
+#[cfg(not(target_os = "macos"))]
+const NO_TEXT_RECOGNITION: &str = "Copying text needs Tesseract: install the tesseract-ocr package";
+/// Why text can't be read when there's nothing to read it: not normally reached, as Vision is always there.
+#[cfg(target_os = "macos")]
+const NO_TEXT_RECOGNITION: &str = "Copying text needs text recognition, which isn't available here";
 
 /// Copies the QR codes in `image`, or else its text. True if it was copied.
 fn copy_text(image: &RgbaImage, read: Option<&ReadWords>) -> bool {
@@ -466,12 +473,15 @@ mod tests {
     }
 
     #[test]
-    fn copies_a_qr_code_without_tesseract() {
+    fn copies_a_qr_code_without_text_recognition() {
         let url = "https://example.com/from-linux";
         let found = read_area(&qr::example(url, 3, (20, 20), (300, 200)), None).unwrap();
         assert_eq!(found, qr::Found::Codes(vec![url.into()]));
         let plain = RgbaImage::from_pixel(300, 80, image::Rgba([255, 255, 255, 255]));
+        #[cfg(not(target_os = "macos"))]
         assert!(read_area(&plain, None).unwrap_err().contains("Tesseract"), "no code, and nothing to read the text");
+        #[cfg(target_os = "macos")]
+        assert!(read_area(&plain, None).unwrap_err().contains("text recognition"), "no code, and nothing to read the text");
         let read: ReadWords = std::sync::Arc::new(|_| Ok(words::example(&["Hello there"])));
         assert_eq!(read_area(&plain, Some(&read)), Ok(qr::Found::Text("Hello there".into())));
     }

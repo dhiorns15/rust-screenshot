@@ -1368,7 +1368,12 @@ impl App {
                 return;
             }
             TextStatus::Unavailable => {
-                ui.label(RichText::new("Copying text needs Tesseract: install the tesseract-ocr package, then reopen RSnip").color(muted));
+                #[cfg(not(target_os = "macos"))]
+                let why = "Copying text needs Tesseract: install the tesseract-ocr package, then reopen RSnip";
+                // Vision is always there, so this isn't normally reached.
+                #[cfg(target_os = "macos")]
+                let why = "Copying text needs text recognition, which isn't available here";
+                ui.label(RichText::new(why).color(muted));
                 return;
             }
         };

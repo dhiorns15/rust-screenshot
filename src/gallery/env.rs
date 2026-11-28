@@ -42,7 +42,7 @@ pub struct Env {
     pub version: Version,
     /// The player plays recordings' sound through the speakers (not in the sandbox).
     pub play_sound: bool,
-    /// Text recognition for search, where the system has it (Windows, or Tesseract elsewhere).
+    /// Text recognition for search, where the system has it (Windows' own, Vision on macOS, or Tesseract on Linux).
     pub ocr: Option<Ocr>,
     /// The same, word by word, for copying text out of an image.
     pub read_words: Option<ReadWords>,
