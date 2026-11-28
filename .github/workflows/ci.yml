@@ -42,8 +42,10 @@ jobs:
         shell: pwsh
 
   # The library, editor and background process on an Apple Silicon Mac. What macOS doesn't have yet
-  # (recording, the camera, playing MP4s) says so, and its tests skip; there's no capture or bundle
-  # test yet, as the runner has no Screen Recording permission.
+  # (recording, the camera, playing MP4s) says so, and its tests skip; there's no capture test yet,
+  # as the runner has no Screen Recording permission. The debug build is packaged as RSnip.app, a
+  # disk image and a zip, and checked without permissions (installer/macos/build.sh,
+  # ci/test-macos-app.sh).
   macos:
     runs-on: macos-15
     env:
@@ -58,6 +60,9 @@ jobs:
       - name: Tests that skipped
         if: always()
         run: ci/skipped-tests.sh
+      - run: cargo build --locked
+      - run: installer/macos/build.sh target/debug/rsnip
+      - run: ci/test-macos-app.sh
 
   # GitHub shows a blank issue, not the form, when it can't read an issue form.
   issue-forms:

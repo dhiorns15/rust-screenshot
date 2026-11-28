@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  RSnip.app's Info.plist. installer/macos/build.sh fills in the @...@ values: the version
+  (0.11.0, and the full one, 0.11.0-rc1 for a release candidate) and the copyright line from LICENSE.
+-->
+<plist version="1.0">
+<dict>
+	<!-- As the Linux metainfo id. The launch agent (sign-in start) and the updater look for it. -->
+	<key>CFBundleIdentifier</key>
+	<string>io.github.dhiorns15.RSnip</string>
+	<key>CFBundleName</key>
+	<string>RSnip</string>
+	<key>CFBundleDisplayName</key>
+	<string>RSnip</string>
+	<!-- Every part of RSnip (the library, Settings, the picker, the menu-bar icon) is this one
+	     program with different arguments; opening the app runs it with none, which is the library. -->
+	<key>CFBundleExecutable</key>
+	<string>rsnip</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<!-- X.Y.Z, the only form macOS takes here. -->
+	<key>CFBundleShortVersionString</key>
+	<string>@SHORT_VERSION@</string>
+	<!-- The full version, with a release candidate's -rcN: About RSnip shows it beside the other. -->
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleIconFile</key>
+	<string>RSnip</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.graphics-design</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>@COPYRIGHT@</string>
+	<!-- What macOS says when it asks for each permission. -->
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>RSnip takes screenshots and recordings of your screen when you ask it to.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>RSnip shows your camera in a bubble on the screen while you record, when you turn the camera on.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>RSnip records your microphone with a screen recording, when you turn the microphone on.</string>
+</dict>
+</plist>
