@@ -529,20 +529,11 @@ mod tests {
         let length = info.duration.unwrap();
         assert!(length.abs_diff(Duration::from_secs(2)) <= Duration::from_secs(1) / MP4_FPS, "{length:?}");
         assert!(!info.sound);
-        let first = super::super::first_frame(&dst, super::super::MAX_SIZE);
-        // macOS decodes MP4s once its player does (P5).
-        #[cfg(target_os = "macos")]
-        if first.is_none() {
-            crate::testing::skipped("no MP4 decoder on macOS yet, so the first frame isn't looked at");
-        }
-        #[cfg(not(target_os = "macos"))]
-        let first = Some(first.expect("it plays"));
-        if let Some(first) = first {
-            assert_eq!(first.size, [64, 48]);
-            // The first frame's colour (0, 255, 90), give or take the encoding.
-            let p = first.pixels[64 * 24 + 32];
-            assert!(p.r() < 40 && p.g() > 215 && p.b().abs_diff(90) < 40, "{p:?}");
-        }
+        let first = super::super::first_frame(&dst, super::super::MAX_SIZE).expect("it plays");
+        assert_eq!(first.size, [64, 48]);
+        // The first frame's colour (0, 255, 90), give or take the encoding.
+        let p = first.pixels[64 * 24 + 32];
+        assert!(p.r() < 40 && p.g() > 215 && p.b().abs_diff(90) < 40, "{p:?}");
 
         // Its last half second.
         let part = dir.join("Part.mp4");
