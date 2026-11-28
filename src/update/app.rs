@@ -643,6 +643,14 @@ mod tests {
         // One it does meet, to show the requirement is what's checked.
         check_requirement(&new, r#"identifier "io.github.dhiorns15.RSnip""#).unwrap();
         assert!(check_requirement(&new, "not a requirement").unwrap_err().starts_with("Couldn't check how the new RSnip.app is signed"));
+        // A real certificate-signed app's requirement, read as the installed app's is (only read).
+        let calculator = Path::new("/System/Applications/Calculator.app");
+        if calculator.exists() {
+            let Ok(Signing::Certificate(apple)) = signing(calculator) else { panic!("Calculator is signed by Apple") };
+            assert_eq!(apple, r#"identifier "com.apple.calculator" and anchor apple"#);
+            check_requirement(calculator, &apple).unwrap();
+            assert!(check_requirement(&new, &apple).unwrap_err().starts_with("The new RSnip.app isn't signed as this one is"));
+        }
 
         // Changed after signing.
         std::fs::write(new.join("Contents/MacOS/extra"), "added").unwrap();
@@ -708,7 +716,13 @@ mod tests {
         // A second open of the file is refused while the first holds it, in this process too.
         assert_eq!(Lock::take(&lock).err().unwrap(), "Another update of RSnip is being installed. Wait for it to finish");
         drop(held);
-        Lock::take(&lock).unwrap();
+        // Free again, once any program another test is starting has let go of its copy of the
+        // file (a child holds it from fork until exec closes it).
+        let start = std::time::Instant::now();
+        while Lock::take(&lock).is_err() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "never let go of");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
