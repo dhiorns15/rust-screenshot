@@ -215,7 +215,6 @@ fn find(content: &SCShareableContent, display: &Display) -> Result<Retained<SCDi
 }
 
 /// ScreenCaptureKit's display for `display`, to make a stream of it (as the recorder does).
-#[allow(dead_code)] // For P9's recorder.
 pub fn sc_display(display: &Display) -> Result<Retained<SCDisplay>, String> {
     let content = shareable()?;
     find(&content, display)

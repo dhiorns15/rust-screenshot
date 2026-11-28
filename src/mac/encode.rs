@@ -60,7 +60,6 @@ const MAX_PENDING: usize = 240;
 pub enum Pace {
     /// A recording: the frames come as they happen, and the caller is never held up for long. A
     /// frame or piece of sound the encoder isn't ready for within 20 ms is dropped (see `dropped`).
-    #[allow(dead_code)] // P9's recorder
     RealTime,
     /// Converting: as fast as the encoder goes, each call waiting until it's ready for more.
     /// Nothing is dropped. With sound, AVFoundation interleaves the tracks a second at a time and
@@ -84,7 +83,6 @@ pub fn bitrate(width: u32, height: u32, fps: u32, hevc: bool) -> u32 {
 
 /// Whether HEVC MP4s can be made here: whether AVFoundation takes a writer input with HEVC
 /// settings. Checked once.
-#[allow(dead_code)] // P9's recorder offers HEVC where it's there
 pub fn hevc_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
@@ -225,7 +223,7 @@ impl Mp4 {
     }
 
     /// The video's size: what it was made with, rounded down to even numbers.
-    #[allow(dead_code)] // P9's recorder
+    #[cfg(test)]
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
@@ -262,7 +260,6 @@ impl Mp4 {
     /// appended without copying. It has to be the video's size, and BGRA
     /// (`kCVPixelFormatType_32BGRA`) or 4:2:0 YCbCr in two planes (`420v` or `420f`), which the
     /// encoder reads as they are. It mustn't be written to afterwards: the encoder reads it later.
-    #[allow(dead_code)] // P9's recorder
     pub fn pixel_buffer(&mut self, buffer: &CVPixelBuffer, at: Duration) -> Result<(), String> {
         let (w, h) = (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer));
         if (w, h) != (self.width as usize, self.height as usize) {
@@ -291,7 +288,6 @@ impl Mp4 {
     /// Interleaved 48 kHz stereo 16-bit samples starting `at`. Only MP4s made with sound take
     /// them; for the rest it does nothing. Pieces meant to follow one another are kept from
     /// overlapping if their times say they do.
-    #[allow(dead_code)] // P9's recorder
     pub fn audio(&mut self, pcm: &[i16], at: Duration) -> Result<(), String> {
         let Some((_, format)) = &self.audio else { return Ok(()) };
         let frames = pcm.len() / AUDIO_CHANNELS as usize;
@@ -327,7 +323,6 @@ impl Mp4 {
     }
 
     /// How many frames and pieces of sound a recording dropped because the encoder wasn't ready.
-    #[allow(dead_code)] // P9's recorder
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
