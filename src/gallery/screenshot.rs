@@ -69,6 +69,15 @@ pub fn x11() -> bool {
     false
 }
 
+/// Whether RSnip can scroll other apps' windows for a scrolling capture: on an X11 desktop (on
+/// Wayland an app can't), and on macOS (with the Accessibility permission, asked for then).
+pub fn scrolls() -> bool {
+    #[cfg(not(target_os = "macos"))]
+    return x11();
+    #[cfg(target_os = "macos")]
+    return true;
+}
+
 /// A screenshot to take, after `delay` seconds (0 for none).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Capture {
@@ -100,11 +109,6 @@ pub fn take(capture: Capture) -> bool {
     #[cfg(not(any(windows, target_os = "macos")))]
     if capture.mode == Mode::Scroll && !x11() {
         notify("Scrolling capture needs an X11 session", "On Wayland, apps can't scroll other apps' windows. Sign in to an X11 session to use it: on Ubuntu, Ubuntu on Xorg, under the gear on the sign-in screen.");
-        return false;
-    }
-    #[cfg(target_os = "macos")]
-    if capture.mode == Mode::Scroll {
-        notify("Scrolling capture isn't available on macOS yet", SCROLL_NOT_YET);
         return false;
     }
     std::thread::sleep(Duration::from_secs(capture.delay.into()));
@@ -163,15 +167,32 @@ fn scrolled() -> Result<Option<RgbaImage>, String> {
     super::scroll::capture(area).map(Some)
 }
 
-/// Why there's no scrolling capture on macOS yet.
-#[cfg(target_os = "macos")]
-const SCROLL_NOT_YET: &str = "RSnip can't scroll other apps' windows on a Mac yet.";
-
-/// A scrolling capture on macOS, which P12 brings (see `mac::scroll`); `take` says so first.
+/// A scrolling capture on macOS: the part that scrolls is picked on the display under the pointer,
+/// where it's then scrolled and read (see `mac::scroll`); `None` if the picker was cancelled. Turning
+/// another app's wheel needs the Accessibility permission, asked for once, as `grab` asks for
+/// Screen Recording.
 #[cfg(target_os = "macos")]
 fn scrolled() -> Result<Option<RgbaImage>, String> {
-    Err(SCROLL_NOT_YET.into())
+    use crate::mac::scroll;
+    if !scroll::allowed() {
+        if platform::text_setting(ASKED_TO_SCROLL).is_some() {
+            scroll::open_settings();
+        } else {
+            platform::set_text_setting(ASKED_TO_SCROLL, "1");
+            scroll::request();
+        }
+        return Err(scroll::refused());
+    }
+    let Some(screen) = grab(Mode::Scroll)? else { return Ok(None) };
+    let display = SHOT_ON.lock().ok().and_then(|d| *d).ok_or("RSnip lost track of which display it captured")?;
+    let size = (screen.width(), screen.height());
+    let Some(area) = pick(&screen, Purpose::Scroll)?.filter(|a| inside(*a, size)) else { return Ok(None) };
+    scroll::capture(&display, image::math::Rect { x: area.x, y: area.y, width: area.width, height: area.height }).map(Some)
 }
+
+/// Set once macOS has been asked to let RSnip turn the mouse wheel in other apps (see `scrolled`).
+#[cfg(target_os = "macos")]
+const ASKED_TO_SCROLL: &str = "AskedToControlComputer";
 
 /// All of the screen (whatever `mode` wants), from the screenshot portal; `None` if it was declined. The portal can refuse
 /// without asking (Ubuntu 24.04's GNOME does, for an app started from its menu, and can take a

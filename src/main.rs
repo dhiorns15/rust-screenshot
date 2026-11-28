@@ -20,8 +20,6 @@ mod push;
 mod qr;
 mod secrets;
 mod shortcuts;
-// Scrolling capture, which macOS doesn't have until P12.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod stitch;
 #[cfg(test)]
 mod testing;
