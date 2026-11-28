@@ -8,8 +8,9 @@
 //! Windows. Times are from the start of the file. Nothing here needs a run loop: AVFoundation's
 //! completion handlers run on its own queues and are waited for on a channel.
 //!
-//! The writer's methods that take a `CMTime` or `CMSampleBuffer` are called with `msg_send!`:
-//! objc2-av-foundation has them only with its `objc2-core-media` feature, which isn't on.
+//! The writer's methods that take a `CMTime` or `CMSampleBuffer` are called with `msg_send!`,
+//! written before objc2-av-foundation's `objc2-core-media` feature, which has them typed, was
+//! turned on (for the player).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
