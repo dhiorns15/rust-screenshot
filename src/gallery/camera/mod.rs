@@ -7,8 +7,8 @@
 //! Wayland). Small, medium and large buttons show on hover; for a recording, which would take them
 //! in, there are none, and the mouse wheel changes its size instead.
 //!
-//! The pictures come from Media Foundation on Windows (`mf`), and GStreamer's Video4Linux source
-//! elsewhere (`gst`).
+//! The pictures come from Media Foundation on Windows (`mf`), AVFoundation on macOS (`avf`), and
+//! GStreamer's Video4Linux source elsewhere (`gst`).
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};

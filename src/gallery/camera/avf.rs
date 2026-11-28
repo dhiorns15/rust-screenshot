@@ -621,25 +621,31 @@ mod tests {
         (events, ended)
     }
 
-    /// The camera's pictures, `SIDE` square, of something (not one flat colour), taken moments ago,
-    /// until nothing's looking.
+    /// The camera's pictures, `SIDE` square, in order, taken moments ago, until nothing's looking;
+    /// and of something (not one flat colour) once it's started. A camera that's just been switched
+    /// on sends black pictures, then dim ones, while it sets its exposure, so the first `SETTLING`
+    /// aren't asked to show anything (a dark room would fail this; it's for a lit one).
     #[test]
     #[ignore = "uses the real camera"]
     fn pictures_come_from_the_camera() {
+        const SETTLING: usize = 10;
         let started = Instant::now();
         let (events, ended) = captured(None, 30);
         assert_eq!(ended, Ok(()), "it stops once nothing's looking");
-        let mut ages = Vec::new();
-        for (event, age) in &events {
+        let (mut ages, mut ranges, mut before) = (Vec::new(), Vec::new(), started);
+        for (at, (event, age)) in events.iter().enumerate() {
             let Event::Picture(image, taken) = event else { panic!("only pictures") };
             assert_eq!(image.size, [SIDE, SIDE]);
-            let first = image.pixels[0];
-            assert!(image.pixels.iter().any(|p| p.to_array().iter().zip(first.to_array()).any(|(a, b)| a.abs_diff(b) > 24)), "not one flat colour");
-            assert!(*taken >= started, "taken after it started");
+            assert!(*taken >= before, "taken after it started, each after the one before");
             assert!(*age < Duration::from_secs(1), "taken moments ago: {age:?}");
+            before = *taken;
+            let channels = image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]);
+            let range = (channels.clone().min().unwrap(), channels.max().unwrap());
+            assert!(at < SETTLING || range.1 - range.0 > 24, "picture {at} isn't one flat colour: {range:?}");
             ages.push(age.as_millis());
+            ranges.push(range);
         }
-        eprintln!("30 pictures in {:?}, each this many ms old when it came: {ages:?}", started.elapsed());
+        eprintln!("30 pictures in {:?}; each this many ms old when it came: {ages:?}; darkest and brightest: {ranges:?}", started.elapsed());
     }
 
     /// A camera that isn't there: the default one, saying so.
