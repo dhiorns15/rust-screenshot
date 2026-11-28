@@ -160,6 +160,7 @@ pub(super) const PACKAGED: &str = "/usr/bin/rsnip";
 
 /// Starts the library again once this process has ended: the newly installed program, after an
 /// update.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn relaunch_when_closed() {
     use std::os::unix::process::CommandExt;
     let wait = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2""#;
@@ -168,6 +169,7 @@ pub fn relaunch_when_closed() {
 
 /// Starts the library from the newly installed program, after an update (from Settings, when the
 /// library isn't open: it needn't wait for Settings to close).
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn start_updated_library() {
     use std::os::unix::process::CommandExt;
     reap(Command::new(program()).process_group(0).spawn());
@@ -192,6 +194,7 @@ pub fn shortcut_name(key: u32) -> String {
     crate::shortcuts::fallback_name(key)
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use crate::update::package::Package;
 
 /// Where screenshots and recordings are saved: the folder chosen in Settings, else `~/RSnip` (see

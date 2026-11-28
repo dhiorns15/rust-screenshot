@@ -132,6 +132,8 @@ impl Section {
     }
 }
 
+// A release has one more download on macOS (the app); there's only ever one of these.
+#[cfg_attr(target_os = "macos", allow(clippy::large_enum_variant))]
 enum UpdateCheck {
     Idle,
     Checking(Receiver<Result<Option<Release>, String>>),
@@ -722,6 +724,13 @@ impl SettingsApp {
                     }
                 }
             });
+            // Why it's "Download" rather than "Install" here.
+            #[cfg(target_os = "macos")]
+            if matches!(self.update, UpdateCheck::Done(Ok(Some(_)))) && matches!(self.installing, Installing::Idle) && !self.env.can_install_update() {
+                if let Some(why) = self.env.why_no_update() {
+                    ui.label(RichText::new(why).color(theme::palette(ui).muted));
+                }
+            }
             if let Installing::Started(rx) = &self.installing {
                 if let Ok(result) = rx.try_recv() {
                     if !cfg!(windows) {
@@ -729,6 +738,10 @@ impl SettingsApp {
                             Ok(()) => "Installed. Restart RSnip to use the new version.".into(),
                             Err(e) => format!("Couldn't install the update: {e}"),
                         });
+                    }
+                    #[cfg(target_os = "macos")]
+                    if result.is_ok() && self.env.ad_hoc_signed() {
+                        self.note = Some(format!("Installed. Restart RSnip to use the new version. {}", super::PERMISSIONS_AGAIN));
                     }
                     self.restart_tray = !cfg!(windows) && result.is_ok() && self.get(options::RUN_IN_BACKGROUND);
                     self.installing = Installing::Done(result);
