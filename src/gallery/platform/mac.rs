@@ -292,24 +292,76 @@ fn font_path() -> Option<PathBuf> {
 /// The programs RSnip runs here: checking for updates, and pushing over SFTP and SMB.
 const HELPERS: [&str; 3] = ["curl", "sftp", "smbclient"];
 
-/// What System info reports about this machine. P1 adds the version, processor and memory.
+/// What System info reports about this machine, from `sysctl` and the Mach host statistics.
 pub fn host() -> Host {
     let home = home();
+    let version = sysctl_text(c"kern.osproductversion");
+    let os = match (version, sysctl_text(c"kern.osversion")) {
+        (Some(version), Some(build)) => format!("macOS {version} ({build})"),
+        (Some(version), None) => format!("macOS {version}"),
+        (None, _) => "macOS".to_owned(),
+    };
     Host {
-        os: format!("macOS ({})", std::env::consts::ARCH),
-        kernel: None,
+        os,
+        kernel: sysctl_text(c"kern.osrelease").map(|release| format!("Darwin {release}")),
         desktop: None,
-        cpu: None,
+        cpu: sysctl_text(c"machdep.cpu.brand_string"),
         threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
-        memory: None,
-        memory_available: None,
+        memory: sysctl_u64(c"hw.memsize"),
+        memory_available: memory_available(),
         install: "Standalone".into(),
         program: std::env::current_exe().ok(),
         settings: system_info::tidy_path(&settings_path(), Some(&home)),
-        font: None,
+        font: font_path(),
         helpers: HELPERS.map(|h| (h, on_path(h))).to_vec(),
         home: Some(home),
     }
+}
+
+/// The text `sysctl` gives for `name`, if it's there.
+fn sysctl_text(name: &std::ffi::CStr) -> Option<String> {
+    let mut size = 0usize;
+    if unsafe { libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    if unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    let text = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_string_lossy().trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The number `sysctl` gives for `name`, if it's a 64-bit one.
+fn sysctl_u64(name: &std::ffi::CStr) -> Option<u64> {
+    let mut value = 0u64;
+    let mut size = std::mem::size_of::<u64>();
+    let ok = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut value as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
+    (ok && size == std::mem::size_of::<u64>()).then_some(value)
+}
+
+/// Memory that can be had without swapping: free and inactive pages, from the Mach host's
+/// statistics (as `vm_stat` shows them).
+fn memory_available() -> Option<u64> {
+    let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    #[allow(deprecated)]
+    let host = unsafe { libc::mach_host_self() };
+    let status = unsafe { libc::host_statistics64(host, libc::HOST_VM_INFO64, (&mut stats as *mut libc::vm_statistics64).cast(), &mut count) };
+    extern "C" {
+        /// Not in `libc`: gives back the port `mach_host_self` gave.
+        fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
+    }
+    #[allow(deprecated)]
+    unsafe {
+        mach_port_deallocate(libc::mach_task_self(), host)
+    };
+    if status != libc::KERN_SUCCESS {
+        return None;
+    }
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    Some((u64::from(stats.free_count) + u64::from(stats.inactive_count)) * page)
 }
 
 /// Why H.265 can't be chosen.
