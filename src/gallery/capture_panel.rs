@@ -110,7 +110,8 @@ pub fn run() {
         let corner = anchor.top_left(Vec2::new(WIDTH, HEIGHT) * anchor.scale) / anchor.scale;
         viewport = viewport.with_position(corner);
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    platform::launch_options(platform::Role::CapturePanel, &mut options);
     let launch = Launch::default();
     let asked = launch.clone();
     let _ = eframe::run_native(

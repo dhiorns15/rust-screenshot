@@ -18,3 +18,24 @@ pub use mac::*;
 pub use unix::*;
 #[cfg(windows)]
 pub use win::*;
+
+/// Which of RSnip's windows a process opens (see `launch_options`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    Library,
+    Settings,
+    CapturePanel,
+    /// The area picker (`rsnip --pick-area`), which Windows doesn't have.
+    #[cfg_attr(windows, allow(dead_code))]
+    Picker,
+    CameraBubble,
+}
+
+/// What this system adds to `options` before eframe opens a window for `role`: nothing on Windows
+/// and Linux; on macOS how the app and its window behave (see `mac::app`).
+pub fn launch_options(role: Role, options: &mut eframe::NativeOptions) {
+    #[cfg(target_os = "macos")]
+    crate::mac::app::launch_options(role, options);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (role, options);
+}

@@ -306,6 +306,7 @@ pub fn run(args: &[String]) {
             builder.with_any_thread(true);
         }));
     }
+    super::platform::launch_options(super::platform::Role::CameraBubble, &mut options);
     let shown = eframe::run_native(
         TITLE,
         options,

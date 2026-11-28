@@ -49,7 +49,7 @@ pub fn run() {
         return;
     }
     let _ = std::fs::remove_file(platform::request_path("Settings"));
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_inner_size([800.0, 580.0])
@@ -58,6 +58,7 @@ pub fn run() {
             .with_app_id(super::APP_ID),
         ..Default::default()
     };
+    platform::launch_options(platform::Role::Settings, &mut options);
     let _ = eframe::run_native(
         TITLE,
         options,

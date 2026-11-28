@@ -60,6 +60,8 @@ pub use background::{capture, quit as quit_background, record, run as run_backgr
 pub use screenshot::{Capture, Mode as CaptureMode};
 #[cfg(not(windows))]
 pub use platform::runtime_dir;
+#[cfg(target_os = "macos")]
+pub(crate) use platform::Role;
 
 /// `rsnip --pick-area <frame> [purpose]`: prints the area picked on the frame (see `pick_area`).
 #[cfg(not(windows))]
@@ -157,7 +159,7 @@ pub fn run(file: Option<PathBuf>) {
     #[cfg(windows)]
     auto_push::start(|_, _| {});
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_inner_size([1280.0, 820.0])
@@ -166,6 +168,7 @@ pub fn run(file: Option<PathBuf>) {
             .with_app_id(APP_ID),
         ..Default::default()
     };
+    platform::launch_options(platform::Role::Library, &mut options);
     let _ = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, Env::real(), file)))));
 }
 

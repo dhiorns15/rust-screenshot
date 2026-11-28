@@ -62,7 +62,7 @@ pub fn run(frame: &Path, purpose: Purpose) -> Option<Area> {
     let image = image::open(frame).ok()?.to_rgba8();
     let picked = Arc::new(Mutex::new(None));
     let result = picked.clone();
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("RSnip: choose {}", purpose.what()))
             .with_app_id("rsnip")
@@ -71,6 +71,7 @@ pub fn run(frame: &Path, purpose: Purpose) -> Option<Area> {
         ..Default::default()
     };
     let app = Box::new(move |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> { Ok(Box::new(Picker::new(&cc.egui_ctx, &image, purpose, result))) });
+    super::platform::launch_options(super::platform::Role::Picker, &mut options);
     eframe::run_native("RSnip area", options, app).ok()?;
     let area = picked.lock().ok()?.take();
     area
