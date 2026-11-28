@@ -344,7 +344,8 @@ impl Env {
     pub fn desktop_screenshots(&self) -> Option<PathBuf> {
         match &self.sandbox {
             Some(s) => s.borrow().desktop_screenshots.clone(),
-            None if cfg!(windows) => None,
+            // macOS's own tool saves elsewhere, and isn't brought in yet (P1).
+            None if cfg!(windows) || cfg!(target_os = "macos") => None,
             None => Some(platform::legacy_save_folder()),
         }
     }

@@ -14,15 +14,15 @@ mod describer;
 mod desktop_tests;
 #[cfg(not(windows))]
 mod pick_area;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod file_clipboard;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod portal;
 #[cfg(not(windows))]
 mod recorder;
 #[cfg(not(windows))]
 mod screenshot;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod scroll;
 #[cfg(test)]
 mod capture_panel_tests;

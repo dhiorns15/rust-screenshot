@@ -6,6 +6,7 @@
 //! `rsnip --region` and the like to take a screenshot (see `screenshot`), starting it, without an
 //! icon if need be.
 
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,20 +14,29 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ksni::blocking::TrayMethods;
-
 use super::pick_area::Purpose;
 use super::platform;
-use super::portal::ScreenCast;
 use super::recorder::{self, Recording};
 use super::screenshot::{self, Capture};
 use crate::options;
 
+#[cfg(target_os = "macos")]
+mod record_mac;
+#[cfg(not(any(windows, target_os = "macos")))]
 mod record_linux;
+#[cfg(target_os = "macos")]
+mod tray_mac;
+#[cfg(not(any(windows, target_os = "macos")))]
 mod tray_linux;
 
-use record_linux::begin;
-use tray_linux::Icon;
+// Each system's icon (`tray::spawn`, and the `tray::Handle` it gives) and way of starting a
+// recording (`record::begin`), under the same names for the loop they share.
+#[cfg(not(any(windows, target_os = "macos")))]
+use {record_linux as record, tray_linux as tray};
+#[cfg(target_os = "macos")]
+use {record_mac as record, tray_mac as tray};
+
+use record::begin;
 
 /// What the icon's menu, or another RSnip process, asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,7 +140,7 @@ fn ask(command: Command) {
 /// A recording under way, and the screen sharing it records.
 struct Active {
     recording: Recording,
-    _cast: ScreenCast,
+    _cast: record::Cast,
     /// The library was hidden for it.
     hid_library: bool,
 }
@@ -153,10 +163,10 @@ pub fn run(first: Option<Command>) {
     let shown = Arc::new(AtomicBool::new(true));
     // The panel's tray may come after RSnip when you sign in (GNOME's AppIndicator extension, say),
     // or go and come back: the icon goes in it whenever it's there.
-    let mut icon = match (Icon { tx: tx.clone(), recording: false, shown: shown.clone(), scroll: screenshot::x11() }).assume_sni_available(true).spawn() {
+    let mut icon = match tray::spawn(tx.clone(), shown.clone(), screenshot::x11()) {
         Ok(handle) => Some(handle),
         Err(e) if first.is_none() => {
-            eprintln!("RSnip can't show an icon on this desktop ({e}). On GNOME, the AppIndicator extension adds them.");
+            eprintln!("RSnip can't show an icon on this desktop ({e}).{}", tray::HINT);
             return;
         }
         Err(_) => None,
@@ -186,14 +196,15 @@ pub fn run(first: Option<Command>) {
             waiting = false;
             stay = false;
             if let Some(icon) = icon.take() {
-                icon.shutdown().wait();
+                icon.shutdown();
             }
             if first.is_none() {
-                eprintln!("RSnip can't show an icon on this desktop: no tray took it in {} s. On GNOME, the AppIndicator extension adds them.", TRAY_WAIT.as_secs());
+                eprintln!("RSnip can't show an icon on this desktop: no tray took it in {} s.{}", TRAY_WAIT.as_secs(), tray::HINT);
             }
         }
-        // New screenshots from the desktop's screenshot tool, into RSnip's folder (see `bring_in`).
-        if brought_in.elapsed() >= Duration::from_secs(2) {
+        // New screenshots from the desktop's screenshot tool, into RSnip's folder (see `bring_in`;
+        // not on macOS, whose tool saves elsewhere: see `Env::desktop_screenshots`).
+        if !cfg!(target_os = "macos") && brought_in.elapsed() >= Duration::from_secs(2) {
             brought_in = Instant::now();
             super::bring_in::run(&platform::legacy_save_folder(), &platform::screenshots_dir(), platform::setting, platform::set_setting);
         }
@@ -235,7 +246,7 @@ pub fn run(first: Option<Command>) {
             Some(icon) if icon.is_closed() => break,
             Some(icon) if shown_recording != active.is_some() => {
                 shown_recording = active.is_some();
-                icon.update(|i| i.recording = shown_recording);
+                icon.set_recording(shown_recording);
             }
             _ => {}
         }
@@ -244,7 +255,7 @@ pub fn run(first: Option<Command>) {
     if let Some(icon) = icon {
         // Quit may have come from the menu: let its reply reach the panel first.
         std::thread::sleep(Duration::from_millis(200));
-        icon.shutdown().wait();
+        icon.shutdown();
     }
 }
 
@@ -305,16 +316,14 @@ pub(super) fn tell_library(request: &str) {
 }
 
 /// A desktop notification; nothing if the desktop has none.
+#[cfg(target_os = "macos")]
 pub(super) fn notify(summary: &str, body: &str) {
-    if cfg!(target_os = "macos") {
-        // No D-Bus there: AppleScript shows it, given the words as arguments so nothing in them
-        // is read as script.
-        let script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
-        let mut osascript = std::process::Command::new("osascript");
-        osascript.args(script.iter().flat_map(|line| ["-e", line])).args([summary, body]);
-        let _ = osascript.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-        return;
-    }
+    crate::mac::notify::show(summary, body);
+}
+
+/// A desktop notification; nothing if the desktop has none.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(super) fn notify(summary: &str, body: &str) {
     let Ok(conn) = zbus::blocking::Connection::session() else { return };
     let hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
     let _ = conn.call_method(

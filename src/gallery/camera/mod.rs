@@ -26,13 +26,16 @@ use super::theme::{self, icon, ACCENT};
 use super::APP_ID;
 use crate::options;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod avf;
+#[cfg(not(any(windows, target_os = "macos")))]
 pub mod gst;
 #[cfg(windows)]
 mod mf;
 
 pub const TITLE: &str = "RSnip Camera";
 /// The pictures are this many pixels square: enough for the largest bubble at 175%.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const SIDE: usize = 480;
 /// How far in from the recorded area's corner it sits, in points.
 pub const MARGIN: f32 = 16.0;
@@ -105,6 +108,7 @@ pub struct Launch {
 impl Launch {
     /// What's being recorded, at the bottom right of which it goes unless it was last dragged
     /// somewhere in it.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn in_area(device: Option<String>, [left, top, right, bottom]: [i32; 4]) -> Launch {
         Launch { device, corner: Some((right, bottom)), area: Some([left, top, right, bottom]), recording: true }
     }
@@ -163,6 +167,7 @@ fn point(text: &str) -> Option<(i32, i32)> {
 }
 
 /// What a camera sends.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Event {
     /// A picture, and when the camera took it.
     Picture(ColorImage, Instant),
@@ -178,6 +183,7 @@ pub struct Sink {
     ctx: Option<egui::Context>,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Sink {
     /// Passes a picture that's just come on, or drops it if the one before hasn't been taken yet.
     /// False once nothing is looking.
@@ -229,17 +235,24 @@ fn capture(device: Option<&str>, sink: &Sink) -> Result<(), String> {
     mf::capture(device, sink)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn capture(device: Option<&str>, sink: &Sink) -> Result<(), String> {
     gst::capture(device, sink)
+}
+
+#[cfg(target_os = "macos")]
+fn capture(device: Option<&str>, sink: &Sink) -> Result<(), String> {
+    avf::capture(device, sink)
 }
 
 /// The cameras there are, to choose from in Settings.
 pub fn cameras() -> Vec<SoundDevice> {
     #[cfg(windows)]
     return mf::cameras();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     return gst::cameras();
+    #[cfg(target_os = "macos")]
+    return avf::cameras();
 }
 
 /// A picture to stand in for a camera's (in tests, and the sandbox): coloured bars, with a lighter
@@ -298,7 +311,7 @@ pub fn run(args: &[String]) {
         options,
         Box::new(move |cc| {
             // Its window is made, but not shown yet: out of the dock and Alt+Tab, and on top.
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             if let Some(window) = super::capture_panel::x11_window(cc) {
                 let _ = super::capture_panel::keep_off_the_taskbar(window);
                 let _ = never_focused(window);
@@ -316,7 +329,7 @@ pub fn run(args: &[String]) {
 
 /// Asks X11's window manager never to give the bubble the focus, so clicking or dragging it leaves
 /// it where it was: with the capture panel, which closes on losing it, or what's being recorded.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn never_focused(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     use x11rb::properties::WmHints;
     use x11rb::wrapper::ConnectionExt as _;
@@ -743,6 +756,7 @@ impl eframe::App for CameraBubble {
 }
 
 /// The camera bubble shown for a recording: its own process, and what it says (see `run`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub struct Bubble {
     /// Or why it couldn't be started, to tell the user.
     process: Result<(Process, JoinHandle<()>), String>,
@@ -789,6 +803,7 @@ impl Said {
 
     /// What to tell the user once the recording is saved, if anything: why the camera isn't in it
     /// (or in all of it). `crashed` if the bubble ended by itself without saying why.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn note(&self, crashed: bool) -> Option<String> {
         let mut notes = self.notes.clone();
         match (&self.failed, self.shown) {
@@ -801,6 +816,7 @@ impl Said {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Bubble {
     /// Shows the bubble as `launch` says (Windows' recorder uses `start_for_sound`).
     #[cfg_attr(windows, allow(dead_code))]

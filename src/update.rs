@@ -337,6 +337,7 @@ pub mod package {
 
     /// How this copy was installed, so an update is installed the same way.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub enum Package {
         Deb,
         Rpm,

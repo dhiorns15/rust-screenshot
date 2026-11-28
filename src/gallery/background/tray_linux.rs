@@ -4,18 +4,48 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
+use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
 
 use super::super::screenshot::{self, Capture};
 use super::Command;
 
-pub(super) struct Icon {
-    pub(super) tx: Sender<Command>,
-    pub(super) recording: bool,
+/// What to say after why there's no icon, on a desktop without a tray.
+pub(super) const HINT: &str = " On GNOME, the AppIndicator extension adds them.";
+
+/// Puts the icon in the panel's tray, whenever there's one (see `background::run`): its menu
+/// sends commands on `tx`, and `shown` says whether it's in a tray now.
+pub(super) fn spawn(tx: Sender<Command>, shown: Arc<AtomicBool>, scroll: bool) -> Result<Handle, String> {
+    (Icon { tx, recording: false, shown, scroll }).assume_sni_available(true).spawn().map(Handle).map_err(|e| e.to_string())
+}
+
+/// The icon, while it's shown.
+pub(super) struct Handle(ksni::blocking::Handle<Icon>);
+
+impl Handle {
+    /// The tray let go of it for good.
+    pub(super) fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    /// Shows whether RSnip is recording.
+    pub(super) fn set_recording(&self, recording: bool) {
+        self.0.update(|i| i.recording = recording);
+    }
+
+    /// Takes the icon away, once the panel has let go of it.
+    pub(super) fn shutdown(self) {
+        self.0.shutdown().wait();
+    }
+}
+
+struct Icon {
+    tx: Sender<Command>,
+    recording: bool,
     /// It's in the panel's tray: the tray (its StatusNotifierWatcher) is there and took it.
-    pub(super) shown: Arc<AtomicBool>,
+    shown: Arc<AtomicBool>,
     /// Scrolling captures can be taken (on X11).
-    pub(super) scroll: bool,
+    scroll: bool,
 }
 
 impl Icon {

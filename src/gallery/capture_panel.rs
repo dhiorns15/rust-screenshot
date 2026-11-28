@@ -118,7 +118,7 @@ pub fn run() {
         options,
         Box::new(move |cc| {
             // Its window is made, but not shown yet.
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             if let Some(window) = x11_window(cc) {
                 let _ = keep_off_the_taskbar(window);
             }
@@ -133,7 +133,7 @@ pub fn run() {
 }
 
 /// The panel's X11 window, when it has one (not on Wayland).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn x11_window(window: &impl raw_window_handle::HasWindowHandle) -> Option<u32> {
     use raw_window_handle::RawWindowHandle;
     match window.window_handle().ok()?.as_raw() {
@@ -148,7 +148,7 @@ pub(super) fn x11_window(window: &impl raw_window_handle::HasWindowHandle) -> Op
 /// window, which the desktop doesn't hear. A window that hasn't been shown yet has it said on it,
 /// for the desktop to read when it takes the window on; one that has must ask. Its type stays
 /// normal: GNOME gives a utility window no focus when it opens, and the panel closes on losing it.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn keep_off_the_taskbar(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, MapState, PropMode};

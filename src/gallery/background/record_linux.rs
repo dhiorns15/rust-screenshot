@@ -8,6 +8,9 @@ use super::super::recorder::{self, Format, Recording};
 use super::pick_area;
 use crate::options;
 
+/// What a recording keeps open while it lasts: the portal's screen sharing.
+pub(super) type Cast = ScreenCast;
+
 /// The portal's picker, then RSnip's area picker if `area`, then the recording; `None` if the
 /// user cancelled.
 pub(super) fn begin(area: bool) -> Result<Option<(Recording, ScreenCast)>, String> {

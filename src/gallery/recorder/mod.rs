@@ -1,6 +1,6 @@
 //! Recording the screen: what every system's recorder shares (the format chosen in Settings, the
 //! area, the finished file and RSnip's own GIF encoder), and the recorder itself, GStreamer's on
-//! Linux (see `gst`).
+//! Linux (see `gst`) and ScreenCaptureKit's on macOS (see `sck`).
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -10,8 +10,13 @@ use std::time::{Duration, Instant};
 mod gst;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use gst::*;
+#[cfg(target_os = "macos")]
+mod sck;
+#[cfg(target_os = "macos")]
+pub use sck::*;
 
 /// GIFs are bigger and slower to encode per frame, so they keep to this.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const GIF_FPS: u32 = 12;
 /// Recordings stop on their own after this long, as on Windows.
 pub const MAX_LENGTH: Duration = Duration::from_secs(30 * 60);
@@ -50,6 +55,7 @@ pub struct Recorded {
 /// Encodes raw RGBA frames of `size` into a looping GIF. Encoding is slower than the frames come,
 /// so it takes the newest one each time and shows each for as long as it was on screen, as on
 /// Windows (see `encode::Gif`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn write_gif(mut frames: impl Read + Send + 'static, file: std::fs::File, size: (u32, u32)) -> Result<(), String> {
     use std::sync::{Arc, Condvar, Mutex};
     let (w, h) = (size.0 as u16, size.1 as u16);
