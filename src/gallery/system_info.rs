@@ -324,7 +324,7 @@ pub fn windows_name(product: Option<&str>, display: Option<&str>, build: Option<
 }
 
 /// `PRETTY_NAME` from os-release (`Ubuntu 24.04.1 LTS`), else `NAME VERSION_ID`.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub fn os_release_name(text: &str) -> Option<String> {
     let field = |key: &str| {
         text.lines()
@@ -339,7 +339,7 @@ pub fn os_release_name(text: &str) -> Option<String> {
 }
 
 /// The CPU model from `/proc/cpuinfo` (x86 `model name`, Arm `Model` or `Hardware`).
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub fn cpuinfo_model(text: &str) -> Option<String> {
     ["model name", "Model", "Hardware"].iter().find_map(|key| {
         text.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == *key).map(|(_, v)| v.trim().to_string())).filter(|v| !v.is_empty())
@@ -347,7 +347,7 @@ pub fn cpuinfo_model(text: &str) -> Option<String> {
 }
 
 /// A `/proc/meminfo` value (`MemTotal`, `MemAvailable`), in bytes.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub fn meminfo(text: &str, key: &str) -> Option<u64> {
     let kb: u64 = text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?.trim().trim_end_matches("kB").trim().parse().ok()?;
     kb.checked_mul(1024)

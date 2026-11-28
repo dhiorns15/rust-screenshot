@@ -3,8 +3,10 @@
 //! Media Foundation on Windows (`mf`), and GIFs by RSnip, on a thread of their own a few frames
 //! ahead; the player shows each frame when its time comes.
 
+#[cfg(target_os = "macos")]
+mod avf;
 mod convert;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod gst;
 #[cfg(windows)]
 mod mf;
@@ -98,11 +100,13 @@ pub struct Sound {
 }
 
 impl Sound {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn new(ready: Arc<AtomicBool>, playing: impl Send + 'static) -> Sound {
         Sound { ready, failed: Arc::default(), _playing: Box::new(playing) }
     }
 
     /// It says why it can't be heard in `failed`.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn failing(self, failed: Arc<Mutex<Option<String>>>) -> Sound {
         Sound { failed, ..self }
     }
@@ -123,8 +127,10 @@ type StartSound = fn(&Path, Duration, Instant) -> Option<Sound>;
 
 /// Plays a recording's sound from `from` through the system's speakers, if it can (see `StartSound`).
 pub fn play_sound(path: &Path, from: Duration, due: Instant) -> Option<Sound> {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     return gst::sound(path, from, due);
+    #[cfg(target_os = "macos")]
+    return avf::sound(path, from, due);
     #[cfg(windows)]
     return mf::sound(path, from, due);
 }
@@ -174,6 +180,7 @@ impl Sink {
         true
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -196,8 +203,10 @@ pub fn decode(path: &Path, from: Duration, max: (u32, u32), ctx: Option<egui::Co
     std::thread::spawn(move || {
         let result = match Kind::of(&path) {
             Some(Kind::Gif) => decode_gif(&path, from, max, &sink),
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             _ => gst::decode(&path, from, max, &sink),
+            #[cfg(target_os = "macos")]
+            _ => avf::decode(&path, from, max, &sink),
             #[cfg(windows)]
             _ => mf::decode(&path, from, max, &sink),
         };
@@ -210,6 +219,7 @@ pub fn decode(path: &Path, from: Duration, max: (u32, u32), ctx: Option<egui::Co
 
 /// Whether a recording plays: its first frame decodes (for `rsnip --check-recording`).
 #[cfg(not(windows))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn can_play(path: &Path) -> Result<(), String> {
     let decoding = decode(path, Duration::ZERO, (320, 240), None);
     match decoding.frames.recv_timeout(Duration::from_secs(10)) {

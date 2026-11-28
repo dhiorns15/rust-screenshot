@@ -27,7 +27,7 @@ pub fn text(words: &[Word]) -> String {
 
 /// Tesseract's word list (`tesseract image - tsv`), with each box scaled by `scale` (to undo
 /// enlarging the image for it).
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub fn from_tesseract_tsv(tsv: &str, scale: f32) -> Vec<Word> {
     let mut words = Vec::new();
     let mut last_line = None;

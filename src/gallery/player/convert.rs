@@ -1,7 +1,8 @@
 //! Saving a recording in the other format: an MP4 as a GIF, a GIF as an MP4. Frames come from the
 //! player's own decoders (`decode`), are taken at a steady rate, and go to RSnip's GIF writer or to
-//! an H.264 encoder: Media Foundation's on Windows (`encode::Mp4`, as recordings are made), and on
-//! Linux GStreamer's, through the pipeline recordings use (`recorder::mp4_from_frames`).
+//! an H.264 encoder: Media Foundation's on Windows (`encode::Mp4`, as recordings are made), on
+//! Linux GStreamer's, through the pipeline recordings use (`recorder::mp4_from_frames`), and on
+//! macOS AVFoundation's (`mac::encode`, still to come).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -203,7 +204,7 @@ impl Mp4Out {
 }
 
 /// An MP4 written frame by frame: raw frames into a GStreamer that encodes them as a recording is.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 struct Mp4Out {
     child: std::process::Child,
     frames: Option<std::process::ChildStdin>,
@@ -212,7 +213,7 @@ struct Mp4Out {
     size: (u32, u32),
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Mp4Out {
     fn create(dst: &Path, size: (u32, u32)) -> Result<Mp4Out, String> {
         use std::process::{Command, Stdio};
@@ -267,13 +268,38 @@ impl Mp4Out {
 }
 
 /// Stopped before its input ends, which would finish the file after `convert` has removed it.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Drop for Mp4Out {
     fn drop(&mut self) {
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+/// An MP4 written frame by frame on macOS, through `AVAssetWriter` (see `mac::encode`), which P4
+/// brings: until then there's no encoder, so none is ever made.
+#[cfg(target_os = "macos")]
+enum Mp4Out {}
+
+#[cfg(target_os = "macos")]
+impl Mp4Out {
+    fn create(_dst: &Path, _size: (u32, u32)) -> Result<Mp4Out, String> {
+        Err("Saving an MP4 needs an H.264 encoder, which isn't available on macOS yet".into())
+    }
+
+    fn frame(&mut self, _image: &ColorImage, _at: Duration, _same: bool) -> Result<(), String> {
+        match *self {}
+    }
+
+    fn finish(self) -> Result<(), String> {
+        match self {}
+    }
+
+    /// Stops without a finished file (which `convert` removes).
+    fn abandon(self) {
+        match self {}
     }
 }
 
@@ -550,7 +576,11 @@ mod tests {
         // Taken as soon as it starts.
         let job = Converting::start(&src, Duration::ZERO, Duration::from_secs(2), None).unwrap();
         job.cancel();
-        assert_eq!(wait(&job), Ok(None));
+        match wait(&job) {
+            // Without an H.264 encoder it fails before it sees it was stopped.
+            Err(e) if e.contains("encoder") || e.contains("GStreamer") => return crate::testing::skipped(e),
+            stopped => assert_eq!(stopped, Ok(None)),
+        }
         let working = dir.join(".rsnip").join("Recording.mp4");
         assert!(!dir.join("Recording.mp4").exists() && !working.exists(), "nothing left behind");
 

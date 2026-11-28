@@ -124,7 +124,12 @@ fn portal_transfer(paths: &[PathBuf]) -> Result<(Connection, String), String> {
 /// The file opened only to name it (`O_PATH`), as the portal wants.
 fn open_path(path: &Path) -> Result<OwnedFd, String> {
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::File::options().read(true).custom_flags(libc::O_PATH).open(path).map(OwnedFd::from).map_err(|e| e.to_string())
+    // Where there is no `O_PATH` there is no portal either, so it is only ever opened to read.
+    #[cfg(target_os = "linux")]
+    let name_only = libc::O_PATH;
+    #[cfg(not(target_os = "linux"))]
+    let name_only = 0;
+    std::fs::File::options().read(true).custom_flags(name_only).open(path).map(OwnedFd::from).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

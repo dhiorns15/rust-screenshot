@@ -172,7 +172,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use std::collections::HashMap;
     use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -352,6 +352,25 @@ mod imp {
             keyring.prompt(&prompt)?;
         }
         Ok(())
+    }
+}
+
+/// The Keychain on macOS, which P1 brings: until then nothing can be saved or read, and each call
+/// says so.
+#[cfg(target_os = "macos")]
+mod imp {
+    const NOT_YET: &str = "Saving passwords in the Keychain isn't available on macOS yet";
+
+    pub fn get(_id: &str, _ask: bool) -> Result<Option<String>, String> {
+        Err(NOT_YET.into())
+    }
+
+    pub fn set(_id: &str, _label: &str, _secret: &str) -> Result<(), String> {
+        Err(NOT_YET.into())
+    }
+
+    pub fn delete(_id: &str) -> Result<(), String> {
+        Err(NOT_YET.into())
     }
 }
 

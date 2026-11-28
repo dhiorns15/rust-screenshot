@@ -167,6 +167,12 @@ pub fn dropped(kind: io::ErrorKind) -> bool {
 
 /// What an io error is about, looking through ones wrapped in others (TLS libraries do that).
 fn kind_of(e: &io::Error) -> io::ErrorKind {
+    // macOS says "invalid argument" of a socket set up after the other end has already closed it
+    // (a server that hangs up as soon as it accepts), where Linux and Windows say it was reset.
+    #[cfg(target_os = "macos")]
+    if e.raw_os_error() == Some(libc::EINVAL) {
+        return io::ErrorKind::ConnectionReset;
+    }
     e.get_ref().and_then(|inner| inner.downcast_ref::<io::Error>()).map_or(e.kind(), kind_of)
 }
 
@@ -536,6 +542,9 @@ c"), "a'bc");
         // Wrapped in another error, as a TLS layer may.
         let wrapped = ureq::Error::Io(io::Error::other(io::Error::from(io::ErrorKind::ConnectionReset)));
         assert_eq!(explain("h:1", &wrapped), closed);
+        // macOS's word for a connection closed before it was set up.
+        #[cfg(target_os = "macos")]
+        assert_eq!(explain("h:1", &ureq::Error::Io(io::Error::from_raw_os_error(libc::EINVAL))), closed);
         assert_eq!(explain("h:1", &io(io::ErrorKind::ConnectionRefused)), "h:1 refused the connection: check the address and port, and that the server is running");
         let slow = "h:1 didn't answer in time: check that it's running and reachable from this computer";
         assert_eq!(explain("h:1", &io(io::ErrorKind::TimedOut)), slow);

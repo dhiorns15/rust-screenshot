@@ -13,41 +13,12 @@ use std::process::{Child, Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::camera::{self, Bubble};
-use super::portal::ScreenCast;
+use super::super::camera::{self, Bubble};
+use super::super::portal::ScreenCast;
+use super::{write_gif, Area, Format, Recorded, GIF_FPS};
 
 /// The file descriptor the pipeline reads PipeWire from.
 const PIPEWIRE_FD: i32 = 3;
-/// GIFs are bigger and slower to encode per frame, so they keep to this.
-const GIF_FPS: u32 = 12;
-/// Recordings stop on their own after this long, as on Windows.
-pub const MAX_LENGTH: Duration = Duration::from_secs(30 * 60);
-
-/// What recordings are saved as (see Settings → Recording).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Format {
-    pub gif: bool,
-    pub hevc: bool,
-    pub fps: u32,
-    /// Record what the computer plays: none, the default output's, or the output whose monitor has
-    /// this name in PulseAudio.
-    pub sound: Option<Option<String>>,
-    /// Record a microphone: none, the default one, or the one with this name in PulseAudio.
-    pub microphone: Option<Option<String>>,
-    /// Show the camera on top while recording (see `camera`): none, the first one, or the one with
-    /// this device path.
-    pub camera: Option<Option<String>>,
-}
-
-/// A part of the frame to record, in its pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Area {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-
 /// A GStreamer video encoder, and what goes after it.
 #[derive(Clone, Copy, Debug)]
 pub struct Encoder {
@@ -151,7 +122,7 @@ fn pactl(args: &[&str]) -> Option<String> {
 
 /// What `command` writes on its standard output, if it ran, succeeded and finished within
 /// `timeout` (it's killed if it doesn't).
-pub(super) fn output_of(mut command: Command, timeout: Duration) -> Option<String> {
+pub(in crate::gallery) fn output_of(mut command: Command, timeout: Duration) -> Option<String> {
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     // Read as it comes, so a long list can't fill the pipe and stop it finishing.
     let mut stdout = child.stdout.take()?;
@@ -224,15 +195,15 @@ fn default_microphone(sources: &[Source]) -> Option<Option<&str>> {
 }
 
 /// A microphone to record from.
-pub fn microphones() -> Vec<super::platform::SoundDevice> {
+pub fn microphones() -> Vec<super::super::platform::SoundDevice> {
     let microphones = sources().unwrap_or_default().into_iter().filter(|s| !s.monitor);
-    microphones.map(|s| super::platform::SoundDevice { id: s.name, name: s.description }).collect()
+    microphones.map(|s| super::super::platform::SoundDevice { id: s.name, name: s.description }).collect()
 }
 
 /// An output whose sound can be recorded: its monitor.
-pub fn outputs() -> Vec<super::platform::SoundDevice> {
+pub fn outputs() -> Vec<super::super::platform::SoundDevice> {
     let monitors = sources().unwrap_or_default().into_iter().filter(|s| s.monitor);
-    monitors.map(|s| super::platform::SoundDevice { id: s.name, name: s.description }).collect()
+    monitors.map(|s| super::super::platform::SoundDevice { id: s.name, name: s.description }).collect()
 }
 
 /// The sound for a recording as `format` asks, given the encoder for it (`audio`, else why there
@@ -423,12 +394,12 @@ pub fn check(hevc: bool) -> Result<String, String> {
     let audio = audio_encoder(encoder.extension == "mp4", &|e| installed(e));
     let asked = Format { gif: false, hevc, fps: 30, sound: Some(None), microphone: None, camera: None };
     let sound_note = plan_sound(&asked, audio.clone(), &|e| installed(e), &sources).1;
-    let dir = super::platform::runtime_dir().join(format!("check-{}", std::process::id()));
+    let dir = super::super::platform::runtime_dir().join(format!("check-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
     let path = dir.join(format!("check.{}", encoder.extension));
     let recorded = record_test_picture(&encoder, audio.as_ref().ok(), &path, Duration::from_millis(1500));
     // And plays back in the library, which needs a decoder as well.
-    let played = recorded.is_ok().then(|| super::player::can_play(&path));
+    let played = recorded.is_ok().then(|| super::super::player::can_play(&path));
     let _ = std::fs::remove_dir_all(&dir);
     recorded?;
     let mut made = format!("Recording works: {} {} with {}", encoder.codec, encoder.extension.to_uppercase(), encoder.element);
@@ -441,7 +412,7 @@ pub fn check(hevc: bool) -> Result<String, String> {
         made = format!("{made}\n{note}");
     }
     if reachable {
-        let names: Vec<String> = super::platform::microphones().into_iter().map(|m| m.name).collect();
+        let names: Vec<String> = super::super::platform::microphones().into_iter().map(|m| m.name).collect();
         made.push_str(&if names.is_empty() { "\nNo microphone was found.".to_string() } else { format!("\nMicrophones: {}.", names.join(", ")) });
     }
     match played {
@@ -580,7 +551,7 @@ fn hand_over(fd: libc::c_int, to: libc::c_int) -> std::io::Result<()> {
 
 /// Reads what a pipeline says on its standard error as it comes, so it never fills the pipe and
 /// holds the pipeline up (with GST_DEBUG set it says a lot), keeping the end of it.
-pub(super) fn said(child: &mut Child) -> Option<JoinHandle<String>> {
+pub(in crate::gallery) fn said(child: &mut Child) -> Option<JoinHandle<String>> {
     let mut stderr = child.stderr.take()?;
     Some(std::thread::spawn(move || {
         let (mut kept, mut chunk) = (Vec::new(), [0; 4096]);
@@ -593,7 +564,7 @@ pub(super) fn said(child: &mut Child) -> Option<JoinHandle<String>> {
 }
 
 /// The last thing a pipeline that has ended said (see `said`), if anything.
-pub(super) fn last_line(said: Option<JoinHandle<String>>) -> Option<String> {
+pub(in crate::gallery) fn last_line(said: Option<JoinHandle<String>>) -> Option<String> {
     let err = said.and_then(|s| s.join().ok())?;
     err.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string())
 }
@@ -605,7 +576,7 @@ fn failure(said: Option<JoinHandle<String>>) -> String {
 
 /// One frame of what's shared: to know its size, and to pick an area on.
 pub fn snapshot(cast: &ScreenCast) -> Result<image::RgbaImage, String> {
-    let file = super::platform::runtime_dir().join(format!("frame-{}.png", std::process::id()));
+    let file = super::super::platform::runtime_dir().join(format!("frame-{}.png", std::process::id()));
     let pipeline = format!("{} ! video/x-raw,format=RGBA ! pngenc snapshot=true ! filesink", source(cast.node));
     let (mut child, said) = launch(&args(&["-q"], &pipeline, Some(&file)), cast.connect()?, Stdio::null())?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -644,20 +615,14 @@ pub struct Recording {
     camera: Option<Bubble>,
 }
 
-/// A finished recording, and anything worth saying about how it was made.
-pub struct Recorded {
-    pub path: PathBuf,
-    pub note: Option<String>,
-}
-
 /// Starts recording what `cast` shares (`frame` is a frame of it) into the screenshots folder.
 pub fn start(cast: &ScreenCast, frame: (u32, u32), area: Option<Area>, format: Format, folder: &Path) -> Result<Recording, String> {
     available()?;
     std::fs::create_dir_all(folder).map_err(|e| format!("Couldn't create {}: {e}", folder.display()))?;
-    let name = |ext: &str| super::platform::new_path(folder, "Recording", ext);
+    let name = |ext: &str| super::super::platform::new_path(folder, "Recording", ext);
     if format.gif {
         let path = name("gif");
-        let working = super::working_path(&path)?;
+        let working = super::super::working_path(&path)?;
         let (args, size) = gif_pipeline(cast.node, frame, area);
         let (mut child, said) = launch(&args, cast.connect()?, Stdio::piped())?;
         let frames = child.stdout.take().expect("piped");
@@ -672,7 +637,7 @@ pub fn start(cast: &ScreenCast, frame: (u32, u32), area: Option<Area>, format: F
     let (mut sound, sound_note) = plan_sound(&format, audio_encoder(encoder.extension == "mp4", &|e| installed(e)), &|e| installed(e), &sources_with_default);
     let mut notes: Vec<String> = [video_note, sound_note].into_iter().flatten().collect();
     let path = name(encoder.extension);
-    let working = super::working_path(&path)?;
+    let working = super::super::working_path(&path)?;
     let mut sound_error = None;
     loop {
         let args = video_pipeline(&source(cast.node), frame, area, format.fps.clamp(1, 60), &encoder, sound.as_ref(), &working);
@@ -785,7 +750,7 @@ impl Recording {
             let stopped = format!("GStreamer stopped before it finished the recording{why}, so its end may be missing.");
             note = Some(note.map_or(stopped.clone(), |n| format!("{n} {stopped}")));
         }
-        super::move_into_place(&self.working, &self.path)?;
+        super::super::move_into_place(&self.working, &self.path)?;
         Ok(Recorded { path: self.path, note })
     }
 
@@ -798,60 +763,6 @@ impl Recording {
     pub fn camera(&self) -> Option<&Bubble> {
         self.camera.as_ref()
     }
-}
-
-/// Encodes raw RGBA frames of `size` into a looping GIF. Encoding is slower than the frames come,
-/// so it takes the newest one each time and shows each for as long as it was on screen, as on
-/// Windows (see `encode::Gif`).
-fn write_gif(mut frames: impl Read + Send + 'static, file: std::fs::File, size: (u32, u32)) -> Result<(), String> {
-    use std::sync::{Arc, Condvar, Mutex};
-    let (w, h) = (size.0 as u16, size.1 as u16);
-    let mut encoder = gif::Encoder::new(std::io::BufWriter::new(file), w, h, &[]).map_err(|e| e.to_string())?;
-    encoder.set_repeat(gif::Repeat::Infinite).map_err(|e| e.to_string())?;
-
-    // The newest frame and when it came, and whether the pipeline has finished.
-    let newest = Arc::new((Mutex::new((None::<(Vec<u8>, Instant)>, false)), Condvar::new()));
-    let reader = newest.clone();
-    let len = size.0 as usize * size.1 as usize * 4;
-    std::thread::spawn(move || {
-        let (slot, ready) = &*reader;
-        loop {
-            let mut buffer = vec![0; len];
-            let read = frames.read_exact(&mut buffer).is_ok();
-            let mut slot = slot.lock().unwrap();
-            if read {
-                slot.0 = Some((buffer, Instant::now()));
-            } else {
-                slot.1 = true;
-            }
-            ready.notify_one();
-            if !read {
-                break;
-            }
-        }
-    });
-
-    let delay = |d: Duration| ((d.as_millis() + 5) / 10).clamp(2, u16::MAX as u128) as u16;
-    let mut pending: Option<(gif::Frame<'static>, Instant)> = None;
-    loop {
-        let (slot, ready) = &*newest;
-        let next = {
-            let mut slot = ready.wait_while(slot.lock().unwrap(), |s| s.0.is_none() && !s.1).unwrap();
-            slot.0.take()
-        };
-        let Some((mut rgba, at)) = next else { break };
-        if let Some((mut frame, shown)) = pending.take() {
-            frame.delay = delay(at - shown);
-            encoder.write_frame(&frame).map_err(|e| format!("Couldn't write the GIF: {e}"))?;
-        }
-        // Speed 10 of 30: much faster quantising than the default, still good for screen content.
-        pending = Some((gif::Frame::from_rgba_speed(w, h, &mut rgba, 10), at));
-    }
-    if let Some((mut frame, _)) = pending {
-        frame.delay = delay(Duration::from_secs(1) / GIF_FPS);
-        encoder.write_frame(&frame).map_err(|e| format!("Couldn't write the GIF: {e}"))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1170,8 +1081,12 @@ mod tests {
     fn hands_the_connection_over_as_fd_3() {
         use std::os::fd::FromRawFd;
         let mut fds = [0 as libc::c_int; 2];
-        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // Not `pipe2`, which macOS doesn't have.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         let [r, w] = fds;
+        for fd in fds {
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
+        }
         let cloexec = |fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC != 0;
         // A program gets it as 3 (cat reads it there), and the copy here is as it was.
         let mut cat = Command::new("cat");
@@ -1235,7 +1150,7 @@ mod tests {
                 let note = stopped.expect("a WebM plays unfinished").note.unwrap();
                 assert_eq!(note, "Noted. GStreamer stopped before it finished the recording, so its end may be missing.");
                 if installed("vp8dec") {
-                    super::super::player::can_play(&path).unwrap();
+                    super::super::super::player::can_play(&path).unwrap();
                 }
             }
         }
@@ -1259,16 +1174,16 @@ mod tests {
         let keys = movie.keyframes();
         assert!(keys.len() >= 2 && keys[1] <= Duration::from_millis(1100), "a keyframe every second: {keys:?}");
 
-        let trimmed = super::super::player::trimmed_path(&path);
-        let (from, to) = super::super::player::trim(&path, &trimmed, Duration::from_millis(1200), Duration::from_millis(1400)).unwrap();
+        let trimmed = super::super::super::player::trimmed_path(&path);
+        let (from, to) = super::super::super::player::trim(&path, &trimmed, Duration::from_millis(1200), Duration::from_millis(1400)).unwrap();
         assert!(from <= Duration::from_millis(1200) && from >= Duration::from_millis(900), "from the keyframe at about 1 s: {from:?}");
         assert!(to.abs_diff(Duration::from_millis(1400)) < Duration::from_millis(50));
-        super::super::player::can_play(&trimmed).unwrap();
+        super::super::super::player::can_play(&trimmed).unwrap();
 
-        let decoding = super::super::player::decode(&path, Duration::from_millis(1200), (160, 120), None);
+        let decoding = super::super::super::player::decode(&path, Duration::from_millis(1200), (160, 120), None);
         let first = decoding.frames.recv_timeout(Duration::from_secs(10)).expect("a frame");
         assert!(first.at.abs_diff(Duration::from_millis(1200)) < Duration::from_millis(40), "starts where asked: {:?}", first.at);
-        let (w, h) = super::super::player::fit((movie.width, movie.height), (160, 120));
+        let (w, h) = super::super::super::player::fit((movie.width, movie.height), (160, 120));
         assert_eq!(first.image.size, [w as usize, h as usize], "shrunk to fit");
         drop(decoding);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1299,30 +1214,5 @@ mod tests {
         // Nothing for H.264 at all: the old advice, to install x264.
         let problem = problem_with(false, &has(&["mp4mux", "vp8enc", "webmmux"])).unwrap();
         assert!(problem.starts_with("No H.264 encoder is installed"), "{problem}");
-    }
-
-    #[test]
-    fn gifs_get_every_frame() {
-        let (w, h) = (8, 6);
-        let raw: Vec<u8> = (0..3).flat_map(|i| std::iter::repeat_n([i * 80, 0, 0, 255], w * h).flatten()).collect();
-        let path = std::env::temp_dir().join(format!("rsnip-gif-{}.gif", std::process::id()));
-        // Frames that come slowly, so each is encoded.
-        struct Slow(std::io::Cursor<Vec<u8>>);
-        impl Read for Slow {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(30));
-                self.0.read(buf)
-            }
-        }
-        write_gif(Slow(std::io::Cursor::new(raw)), std::fs::File::create(&path).unwrap(), (w as u32, h as u32)).unwrap();
-        let mut decoder = gif::DecodeOptions::new().read_info(std::fs::File::open(&path).unwrap()).unwrap();
-        let mut delays = Vec::new();
-        while let Some(frame) = decoder.read_next_frame().unwrap() {
-            delays.push(frame.delay);
-        }
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(delays.len(), 3);
-        assert!(delays[0] >= 2 && delays[0] <= 6, "about as long as it was shown: {delays:?}");
-        assert_eq!(delays[2], 8, "the last gets a frame's time");
     }
 }

@@ -6,6 +6,7 @@
 //! the clipboard only holds what was copied for as long as the process that copied it lives.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -15,8 +16,11 @@ use super::background::{notify, pick_area, tell_library};
 use super::env::ReadWords;
 use super::pick_area::Purpose;
 use super::platform;
+#[cfg(not(any(windows, target_os = "macos")))]
 use super::portal::{self, ScreenCast, Sources};
-use super::recorder::{self, Area};
+#[cfg(not(any(windows, target_os = "macos")))]
+use super::recorder;
+use super::recorder::Area;
 use super::words;
 use crate::{options, qr};
 
@@ -54,8 +58,15 @@ impl Mode {
 
 /// Whether this is an X11 session, where RSnip can read the screen and scroll windows itself (on
 /// Wayland only the desktop can).
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn x11() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some()
+}
+
+/// Never on macOS, even when XQuartz has set `DISPLAY`: the Mac's own windows aren't X11's.
+#[cfg(target_os = "macos")]
+pub fn x11() -> bool {
+    false
 }
 
 /// A screenshot to take, after `delay` seconds (0 for none).
@@ -86,8 +97,14 @@ impl Capture {
 /// Takes the screenshot and delivers it, saying so, or why not. True if it left something on the
 /// clipboard, which the process has to stay for.
 pub fn take(capture: Capture) -> bool {
+    #[cfg(not(any(windows, target_os = "macos")))]
     if capture.mode == Mode::Scroll && !x11() {
         notify("Scrolling capture needs an X11 session", "On Wayland, apps can't scroll other apps' windows. Sign in to an X11 session to use it: on Ubuntu, Ubuntu on Xorg, under the gear on the sign-in screen.");
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    if capture.mode == Mode::Scroll {
+        notify("Scrolling capture isn't available on macOS yet", SCROLL_NOT_YET);
         return false;
     }
     std::thread::sleep(Duration::from_secs(capture.delay.into()));
@@ -138,6 +155,7 @@ fn shoot(mode: Mode) -> Result<Option<RgbaImage>, String> {
 
 /// A scrolling capture: the part that scrolls is picked on the screen as the X server has it, where
 /// it's then scrolled and read (see `scroll`); `None` if the picker was cancelled.
+#[cfg(not(any(windows, target_os = "macos")))]
 fn scrolled() -> Result<Option<RgbaImage>, String> {
     let screen = from_x_server().map_err(|e| format!("RSnip {e}"))?;
     let size = (screen.width(), screen.height());
@@ -145,10 +163,21 @@ fn scrolled() -> Result<Option<RgbaImage>, String> {
     super::scroll::capture(area).map(Some)
 }
 
+/// Why there's no scrolling capture on macOS yet.
+#[cfg(target_os = "macos")]
+const SCROLL_NOT_YET: &str = "RSnip can't scroll other apps' windows on a Mac yet.";
+
+/// A scrolling capture on macOS, which P12 brings (see `mac::scroll`); `take` says so first.
+#[cfg(target_os = "macos")]
+fn scrolled() -> Result<Option<RgbaImage>, String> {
+    Err(SCROLL_NOT_YET.into())
+}
+
 /// All of the screen, from the screenshot portal; `None` if it was declined. The portal can refuse
 /// without asking (Ubuntu 24.04's GNOME does, for an app started from its menu, and can take a
 /// minute to), so then it's read from the X server on an X11 desktop, or taken from a screen the
 /// desktop's picker shares, as for recording. Once it has refused it isn't asked again.
+#[cfg(not(any(windows, target_os = "macos")))]
 fn grab() -> Result<Option<RgbaImage>, String> {
     let x11 = x11();
     let refused = if REFUSED.load(Ordering::Relaxed) {
@@ -172,14 +201,53 @@ fn grab() -> Result<Option<RgbaImage>, String> {
     recorder::snapshot(&cast).map(Some)
 }
 
+/// All of the screen on macOS. P2 takes it with ScreenCaptureKit (see `mac::screen`).
+#[cfg(target_os = "macos")]
+fn grab() -> Result<Option<RgbaImage>, String> {
+    from_screencapture().map(Some)
+}
+
+/// The main screen from macOS's own `screencapture`, which has no portal or X server to ask: it
+/// writes a file, read like the portal's (see `load`).
+#[cfg(target_os = "macos")]
+fn from_screencapture() -> Result<RgbaImage, String> {
+    let file = platform::runtime_dir().join(format!("screen-{}.png", std::process::id()));
+    // Without its camera sound (`-x`), and as a PNG whatever the Mac's own screenshots are.
+    let out = std::process::Command::new("screencapture")
+        .args(["-x", "-t", "png"])
+        .arg(&file)
+        .output()
+        .map_err(|e| format!("Couldn't run screencapture ({e})"))?;
+    if !out.status.success() || !file.exists() {
+        let _ = std::fs::remove_file(&file);
+        return Err(screencapture_failure(String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    load(&file)
+}
+
+/// Why `screencapture` took nothing, from what it `said`: most often the app RSnip was started
+/// from hasn't been allowed to record the screen.
+#[cfg(target_os = "macos")]
+fn screencapture_failure(said: &str) -> String {
+    let allow = "Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Screen & System Audio Recording.";
+    if said.is_empty() {
+        format!("macOS didn't take it. {allow}")
+    } else {
+        format!("macOS didn't take it ({said}). {allow}")
+    }
+}
+
 /// The portal refused a screenshot (or took too long to answer), so it isn't asked again.
+#[cfg(not(any(windows, target_os = "macos")))]
 static REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// How long the portal is waited for on an X11 desktop, where the screen can be read without it.
+#[cfg(not(any(windows, target_os = "macos")))]
 const PORTAL_WAIT: Duration = Duration::from_secs(3);
 
 /// Asks the portal for a screenshot (see `portal::screenshot`). On an X11 desktop no answer within
 /// `PORTAL_WAIT` counts as a refusal; a screenshot that comes after all is deleted.
+#[cfg(not(any(windows, target_os = "macos")))]
 fn ask_portal(x11: bool) -> Result<Option<PathBuf>, String> {
     if !x11 {
         return portal::screenshot();
@@ -194,6 +262,7 @@ fn ask_portal(x11: bool) -> Result<Option<PathBuf>, String> {
 }
 
 /// Forgets that the portal refused, as a new process would.
+#[cfg(not(any(windows, target_os = "macos")))]
 #[cfg(test)]
 pub fn forget_refusal() {
     REFUSED.store(false, Ordering::Relaxed);
@@ -201,6 +270,7 @@ pub fn forget_refusal() {
 
 /// All of the screen, as the X server has it (only on an X11 desktop: on Wayland its windows
 /// aren't there).
+#[cfg(not(any(windows, target_os = "macos")))]
 fn from_x_server() -> Result<RgbaImage, String> {
     use x11rb::connection::Connection as _;
     let failed = |e: &dyn std::fmt::Display| format!("couldn't read the screen: {e}");
@@ -210,6 +280,7 @@ fn from_x_server() -> Result<RgbaImage, String> {
 }
 
 /// The part of `window` (the root window, for the screen) at `at` of `size`, as the X server has it.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn read_x_area(conn: &impl x11rb::connection::Connection, window: u32, at: (i16, i16), size: (u16, u16)) -> Result<RgbaImage, String> {
     use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder};
     let (width, height) = size;
@@ -399,6 +470,26 @@ mod tests {
         assert!(crate::options::saved_to_by_rsnip(&dir), "{} is named as RSnip names screenshots", path.display());
         assert_eq!(image::open(&path).unwrap().to_rgba8(), image, "as it was taken");
         assert_ne!(save_png(&image, &dir).unwrap(), path, "the next one is another file");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn says_how_to_allow_screen_recording_when_macos_takes_nothing() {
+        let quiet = screencapture_failure("");
+        assert!(quiet.starts_with("macOS didn't take it. Allow RSnip"), "{quiet}");
+        let said = screencapture_failure("could not create image from display");
+        assert!(said.starts_with("macOS didn't take it (could not create image from display). Allow RSnip"), "{said}");
+    }
+
+    /// Needs a screen, and leave to record it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "takes a real screenshot"]
+    fn takes_the_screen_with_screencapture() {
+        let screen = from_screencapture().unwrap();
+        assert!(screen.width() > 0 && screen.height() > 0);
+        let left = platform::runtime_dir().join(format!("screen-{}.png", std::process::id()));
+        assert!(!left.exists(), "the file is deleted once read");
     }
 
     #[test]

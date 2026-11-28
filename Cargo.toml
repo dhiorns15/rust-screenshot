@@ -80,19 +80,46 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
-# The library and editor on Linux and other Unix desktops.
+# The library and editor on Linux, other Unix desktops and macOS.
 [target.'cfg(not(windows))'.dependencies]
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+libc = "0.2"
+trash = "5"
+
+# Linux and other Unix desktops (not macOS).
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 # The tray icon (StatusNotifierItem), without pulling in tokio.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 # The screen-cast portal and notifications, on the same D-Bus library as the tray icon.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 eframe = { version = "0.37", default-features = false, features = ["x11", "wayland"] }
-libc = "0.2"
 # Copying files to the clipboard in every format a file manager or chat reads (arboard has one),
 # and scrolling a window for a scrolling capture (XTEST's fake mouse wheel).
 x11rb = { version = "0.14", features = ["xtest"] }
-trash = "5"
+
+# macOS: AppKit, ScreenCaptureKit, AVFoundation, Vision and the rest through the objc2 crates (see
+# src/mac), the Keychain, and global shortcuts. objc2 0.6 and the 0.3 framework crates are the ones
+# arboard and eframe already use (winit 0.30 brings its own objc2 0.5 besides).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-screen-capture-kit = "0.3"
+objc2-av-foundation = "0.3"
+objc2-avf-audio = "0.3"
+objc2-vision = "0.3"
+objc2-user-notifications = "0.3"
+objc2-application-services = "0.3"
+security-framework = "3"
+global-hotkey = "0.10"
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["eframe"] }
