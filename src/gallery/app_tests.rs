@@ -1021,7 +1021,7 @@ fn ctrl_c_ctrl_x_and_ctrl_v_copy_cut_and_paste_the_selected_annotation() {
     settle(&mut h);
     let copied = h.state().env.sandboxed().copied.clone();
     assert!(copied.as_deref().and_then(editor::shape_from_text).is_some(), "with Select, the box: {copied:?}");
-    assert!(shows(&h, "Copied the annotation: Ctrl+V pastes it"));
+    assert!(shows(&h, if cfg!(target_os = "macos") { "Copied the annotation: ⌘V pastes it" } else { "Copied the annotation: Ctrl+V pastes it" }));
 
     press_ctrl_v(&mut h, copied.clone());
     assert_eq!(annotations(&h).len(), 2, "pasted once, not again when V is let go of");
@@ -1038,7 +1038,7 @@ fn ctrl_c_ctrl_x_and_ctrl_v_copy_cut_and_paste_the_selected_annotation() {
     h.event(egui::Event::Cut);
     settle(&mut h);
     assert_eq!(annotations(&h).len(), 3, "the pasted box is cut");
-    assert!(shows(&h, "Cut the annotation: Ctrl+V pastes it"));
+    assert!(shows(&h, if cfg!(target_os = "macos") { "Cut the annotation: ⌘V pastes it" } else { "Cut the annotation: Ctrl+V pastes it" }));
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     settle(&mut h);
     assert_eq!(annotations(&h).len(), 4, "and the cut undone");

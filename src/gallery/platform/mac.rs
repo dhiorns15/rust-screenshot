@@ -1,33 +1,138 @@
 //! The library on macOS: what Linux's desktop services (see `linux`) are here. Opening files and
-//! showing them in Finder use `/usr/bin/open`; the rest says it isn't available on macOS yet, or
-//! gives nothing, until the packages that port each part fill it in (the folder chooser, sign-in
-//! start, paths and fonts in P1, text recognition in P3). What macOS shares with Linux is in `unix`.
+//! showing them in Finder use `/usr/bin/open`, the choosers are AppKit's `NSOpenPanel`, RSnip
+//! starts at sign-in through a LaunchAgent, and its own files are in Application Support. Text
+//! recognition is Vision's (P3). What macOS shares with Linux is in `unix`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::super::system_info::{self, Host};
-use super::unix::{first_private, home, on_path, private_dir, reap, with_clipboard, Package};
+use super::unix::{first_private, home, on_path, private_dir, program, reap, with_clipboard, Package};
 
-/// RSnip can't start when you sign in on macOS yet.
-pub fn start_with_windows() -> bool {
-    false
+/// The id RSnip goes by on macOS (its bundle id, and its LaunchAgent's label).
+const BUNDLE_ID: &str = "io.github.dhiorns15.RSnip";
+
+/// The home folder RSnip keeps its own files under: the user's, except in tests, which have one
+/// of their own in the temp folder so that none writes into the real `~/Library`. `None` without
+/// a home folder (no `$HOME`, or not an absolute path).
+fn own_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    return Some(std::env::temp_dir().join(format!("rsnip-test-home-{}", std::process::id())));
+    #[cfg(not(test))]
+    return std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
 }
 
-/// False if it couldn't be changed: turning it on can't be done yet, and off it already is.
+/// `~/Library/Application Support/RSnip` under `home`.
+fn support_dir_in(home: &Path) -> PathBuf {
+    home.join("Library").join("Application Support").join("RSnip")
+}
+
+/// RSnip's folder in Application Support, `~/Library/Application Support/RSnip`, where its
+/// settings, crash reports, push history and runtime folder are; `None` without a home folder.
+pub fn support_dir() -> Option<PathBuf> {
+    own_home().map(|home| support_dir_in(&home))
+}
+
+/// The LaunchAgent that starts RSnip's background icon when you sign in.
+fn launch_agent_file() -> PathBuf {
+    own_home().unwrap_or_else(home).join("Library").join("LaunchAgents").join(format!("{BUNDLE_ID}.plist"))
+}
+
+/// RSnip starts in the background when you sign in: its LaunchAgent is there and runs this program.
+pub fn start_with_windows() -> bool {
+    starts_at_sign_in(&launch_agent_file(), &program())
+}
+
+/// False if it couldn't be changed. It takes effect at the next sign-in, like Linux's autostart
+/// entry: nothing is started or stopped now.
 pub fn set_start_with_windows(on: bool) -> bool {
-    !on
+    set_start_at_sign_in(&launch_agent_file(), &program(), on)
+}
+
+/// Whether the LaunchAgent `file` is there and runs `exe`.
+fn starts_at_sign_in(file: &Path, exe: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| text.contains(&format!("<string>{}</string>", xml_escape(&exe.to_string_lossy()))))
+}
+
+/// Writes the LaunchAgent `file` to run `exe --tray` at sign-in, or removes it; false if that
+/// couldn't be done. It's written beside itself first and moved into place, so launchd never
+/// reads half of one.
+fn set_start_at_sign_in(file: &Path, exe: &Path, on: bool) -> bool {
+    if !on {
+        return std::fs::remove_file(file).is_ok() || !file.exists();
+    }
+    let Some(dir) = file.parent().filter(|dir| std::fs::create_dir_all(dir).is_ok()) else { return false };
+    let temp = dir.join(format!(".{BUNDLE_ID}.plist.tmp"));
+    let written = std::fs::write(&temp, launch_agent(exe)).and_then(|()| {
+        use std::os::unix::fs::PermissionsExt;
+        // launchd won't load one that others can change.
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&temp, file)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written.is_ok()
+}
+
+/// The LaunchAgent that runs `exe --tray` when you sign in, in the desktop (Aqua) session only.
+fn launch_agent(exe: &Path) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{BUNDLE_ID}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{}</string>
+		<string>--tray</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
+"#,
+        xml_escape(&exe.to_string_lossy())
+    )
+}
+
+/// `text` as XML character data.
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// The folder for RSnip's lock files, the requests its processes leave each other, and passing
-/// files: a folder of its own in the user's temp folder (macOS gives each user their own), or in
-/// `~/.cache` if that can't be had. P1 moves it into Application Support, which macOS doesn't purge.
+/// files: `run` in RSnip's Application Support folder, which is this user's alone. Not the temp
+/// folder, where macOS deletes files left alone for a few days (a lock held for longer, say).
+/// Without a home folder, a folder of its own in the user's temp folder (macOS gives each user
+/// their own), else in `~/Library/Caches`.
 pub fn runtime_dir() -> PathBuf {
     let uid = unsafe { libc::getuid() };
-    first_private(&[std::env::temp_dir().join(format!("rsnip-{uid}"))]).unwrap_or_else(|| {
-        let cache = home().join(".cache");
-        let _ = std::fs::create_dir_all(&cache);
-        let dir = cache.join("rsnip-run");
+    let support = support_dir().filter(|dir| std::fs::create_dir_all(dir).is_ok());
+    let candidates: Vec<PathBuf> = support.map(|dir| dir.join("run")).into_iter().chain([std::env::temp_dir().join(format!("rsnip-{uid}"))]).collect();
+    first_private(&candidates).unwrap_or_else(|| {
+        let caches = own_home().unwrap_or_else(home).join("Library").join("Caches");
+        let _ = std::fs::create_dir_all(&caches);
+        let dir = caches.join("rsnip-run");
         let _ = private_dir(&dir);
         dir
     })
@@ -48,17 +153,86 @@ pub fn gsettings(args: &[&str]) -> Result<String, String> {
     Err(format!("There's no gsettings on macOS to {}", args.join(" ")))
 }
 
-/// `~/Pictures/Screenshots`: where RSnip saved before there was a choice, as on Linux without
-/// `xdg-user-dir`. macOS's own screenshot tool saves elsewhere (see `Env::desktop_screenshots`).
+/// How long the screenshot folder is remembered for: Settings asks for it every frame.
+const SCREENSHOT_FOLDER_KEPT: Duration = Duration::from_secs(5);
+
+/// Where macOS saves its own screenshots and screen recordings: the folder chosen in the
+/// Screenshot app's Options (the `location` of `com.apple.screencapture`), else the Desktop. On
+/// Linux this hook is where the desktop's tool saves and where RSnip saved before there was a
+/// choice; macOS has no such folder of RSnip's (see `unix::screenshots_dir`). `bring_in` moves new
+/// screenshots from here, only those macOS marked as its own (see `is_screen_capture`).
 pub fn legacy_save_folder() -> PathBuf {
-    home().join("Pictures").join("Screenshots")
+    static KEPT: Mutex<Option<(Instant, PathBuf)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, folder)) = kept.as_ref().filter(|(at, _)| at.elapsed() < SCREENSHOT_FOLDER_KEPT) {
+        return folder.clone();
+    }
+    let home = home();
+    let folder = screencapture_location().map(|chosen| expand_home(&chosen, &home)).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join("Desktop"));
+    *kept = Some((Instant::now(), folder.clone()));
+    folder
 }
 
-/// The settings file, where RSnip on macOS has kept it so far: `~/.config/rsnip` (or under
-/// `$XDG_CONFIG_HOME`). P1 moves it into Application Support.
+/// The folder the Screenshot app saves to, if one was chosen: as it's written, maybe with `~`.
+fn screencapture_location() -> Option<String> {
+    use objc2_core_foundation::{CFPreferencesAppSynchronize, CFPreferencesCopyAppValue, CFString};
+    let domain = CFString::from_static_str("com.apple.screencapture");
+    // Read afresh, not as this process first read it, so a change in the Screenshot app is seen.
+    CFPreferencesAppSynchronize(&domain);
+    let value = CFPreferencesCopyAppValue(&CFString::from_static_str("location"), &domain)?;
+    value.downcast_ref::<CFString>().map(|s| s.to_string()).filter(|s| !s.trim().is_empty())
+}
+
+/// `path` with a leading `~` as `home`.
+fn expand_home(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some("") => home.to_owned(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The extended attribute macOS puts on the screenshots and screen recordings it takes.
+const SCREEN_CAPTURE_ATTRIBUTE: &std::ffi::CStr = c"com.apple.metadata:kMDItemIsScreenCapture";
+
+/// Whether macOS marked the file at `path` as a screenshot (or screen recording) it took: it
+/// carries `com.apple.metadata:kMDItemIsScreenCapture`, set to true. Anything else, or anything
+/// that can't be read, isn't one.
+pub fn is_screen_capture(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    let mut value = [0u8; 256];
+    // XATTR_NOFOLLOW: a link to a screenshot isn't one.
+    let n = unsafe { libc::getxattr(path.as_ptr(), SCREEN_CAPTURE_ATTRIBUTE.as_ptr(), value.as_mut_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW) };
+    usize::try_from(n).is_ok_and(|n| plist_true(&value[..n.min(value.len())]))
+}
+
+#[cfg(test)]
+/// True, as a binary property list: what macOS gives `kMDItemIsScreenCapture`.
+pub(crate) const TRUE_PLIST: &[u8] = b"bplist00\x09\x08\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x09";
+
+#[cfg(test)]
+/// Marks `path` as macOS marks its screenshots, with `value`.
+pub(crate) fn mark_as_screen_capture(path: &Path, value: &[u8]) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let set = unsafe { libc::setxattr(c.as_ptr(), SCREEN_CAPTURE_ATTRIBUTE.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// Whether `value`, a property list, is the one value true: a binary one (as macOS writes it), or
+/// XML.
+fn plist_true(value: &[u8]) -> bool {
+    match value.strip_prefix(b"bplist00") {
+        // The first object: 0x09 is true.
+        Some(rest) => rest.first() == Some(&0x09),
+        None => String::from_utf8_lossy(value).split_whitespace().collect::<String>().contains("<true/>"),
+    }
+}
+
+/// The settings file: `~/Library/Application Support/RSnip/settings.json`.
 pub(super) fn settings_path() -> PathBuf {
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
-    config.join("rsnip").join("settings.json")
+    support_dir().unwrap_or_else(|| support_dir_in(&home())).join("settings.json")
 }
 
 /// Puts files on the clipboard, to paste into Finder, a chat or an email.
@@ -92,42 +266,227 @@ pub fn show_in_folder(path: &Path) {
     reap(Command::new("/usr/bin/open").arg("-R").arg(path).spawn());
 }
 
-/// The folder chooser (P1 brings macOS's own).
-pub fn pick_folder(_title: &str, _current: &Path) -> Result<Option<PathBuf>, String> {
-    Err("Choosing a folder isn't available on macOS yet".into())
+/// The folder chooser, starting in `current`; `None` if it was cancelled.
+pub fn pick_folder(title: &str, current: &Path) -> Result<Option<PathBuf>, String> {
+    let (title, current) = (title.to_owned(), current.to_owned());
+    on_main_thread(move |mtm| choose(mtm, &title, Some(&current), None))?
 }
 
-/// The file chooser (P1 brings macOS's own).
-pub fn pick_file(_title: &str, _filter: (&str, &str)) -> Result<Option<PathBuf>, String> {
-    Err("Choosing a file isn't available on macOS yet".into())
+/// The file chooser, offering only the files matching `filter` (a name, and a pattern like
+/// "*.sxcu"); `None` if it was cancelled.
+pub fn pick_file(title: &str, (_name, pattern): (&str, &str)) -> Result<Option<PathBuf>, String> {
+    let (title, extensions) = (title.to_owned(), extensions(pattern));
+    if extensions.is_empty() {
+        return Err(format!("Can't offer files matching {pattern}"));
+    }
+    on_main_thread(move |mtm| choose(mtm, &title, None, Some(&extensions)))?
 }
 
-/// The font for text annotations: none of the system's yet (P1), so the one egui bundles.
+/// The extensions in a pattern like "*.png" or "*.jpg;*.jpeg", without their dots.
+fn extensions(pattern: &str) -> Vec<String> {
+    pattern
+        .split([';', ',', ' '])
+        .filter_map(|p| p.trim().strip_prefix("*."))
+        .filter(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Runs `work` on the main thread, where AppKit's panels must be, and waits for what it gives.
+/// The choosers are asked for from a worker thread (see `Env::pick_folder`) while eframe's event
+/// loop runs the main one, which runs what's put on the main queue between events.
+fn on_main_thread<T: Send + 'static>(work: impl FnOnce(objc2::MainThreadMarker) -> T + Send + 'static) -> Result<T, String> {
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        return Ok(work(mtm));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let mtm = objc2::MainThreadMarker::new().expect("the main queue runs on the main thread");
+        let _ = tx.send(work(mtm));
+    });
+    rx.recv().map_err(|_| "The chooser closed without an answer".to_owned())
+}
+
+/// Shows an open panel and waits for it (modally): for a folder, starting in `folder`, or with
+/// `extensions` for a file of one of those types.
+fn choose(mtm: objc2::MainThreadMarker, title: &str, folder: Option<&Path>, extensions: Option<&[String]>) -> Result<Option<PathBuf>, String> {
+    use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    let panel = NSOpenPanel::openPanel(mtm);
+    let choosing_folder = extensions.is_none();
+    panel.setCanChooseDirectories(choosing_folder);
+    panel.setCanChooseFiles(!choosing_folder);
+    panel.setCanCreateDirectories(choosing_folder);
+    panel.setAllowsMultipleSelection(false);
+    panel.setResolvesAliases(true);
+    // Open panels have no title bar now; the message is where the question shows.
+    panel.setTitle(Some(&NSString::from_str(title)));
+    panel.setMessage(Some(&NSString::from_str(title)));
+    if choosing_folder {
+        panel.setPrompt(Some(&NSString::from_str("Choose")));
+    }
+    if let Some(folder) = folder.filter(|f| f.is_dir()) {
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&folder.to_string_lossy()), true);
+        panel.setDirectoryURL(Some(&url));
+    }
+    if let Some(extensions) = extensions {
+        let types: Vec<_> = extensions.iter().map(|ext| NSString::from_str(ext)).collect();
+        // allowedContentTypes needs UTType (UniformTypeIdentifiers), which RSnip doesn't bind; the
+        // extensions still work.
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
+    }
+    // Settings may not be the active app (its windows are accessory ones), so the panel comes
+    // forward with it.
+    NSApplication::sharedApplication(mtm).activate();
+    if panel.runModal() != NSModalResponseOK {
+        return Ok(None);
+    }
+    let path = panel.URL().and_then(|url| url.path()).map(|p| PathBuf::from(p.to_string()));
+    path.map(Some).ok_or_else(|| "macOS didn't say what was chosen".to_owned())
+}
+
+/// The font for text annotations.
 pub fn font_bytes() -> Option<Vec<u8>> {
-    None
+    std::fs::read(font_path()?).ok()
+}
+
+/// The fonts text annotations are drawn in, the first there: Arial Bold, closest to the semibold
+/// the other systems use (it lacks only odd symbols like ✓), then SF, the system font, which has
+/// them but is a variable font, read at its default weight, regular, which is thin on a screenshot.
+const FONTS: [&str; 3] = ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Geneva.ttf"];
+
+/// The annotation font: one file (collections, `.ttc`, can't be handed to egui and `ab_glyph` as
+/// bytes alike) closest to the semibold sans-serif the other systems use.
+fn font_path() -> Option<PathBuf> {
+    FONTS.iter().map(PathBuf::from).find(|f| f.is_file())
 }
 
 /// The programs RSnip runs here: checking for updates, and pushing over SFTP and SMB.
 const HELPERS: [&str; 3] = ["curl", "sftp", "smbclient"];
 
-/// What System info reports about this machine. P1 adds the version, processor and memory.
+/// What System info reports about this machine, from `sysctl` and the Mach host statistics.
 pub fn host() -> Host {
     let home = home();
+    let version = sysctl_text(c"kern.osproductversion");
+    let os = match (version, sysctl_text(c"kern.osversion")) {
+        (Some(version), Some(build)) => format!("macOS {version} ({build})"),
+        (Some(version), None) => format!("macOS {version}"),
+        (None, _) => "macOS".to_owned(),
+    };
     Host {
-        os: format!("macOS ({})", std::env::consts::ARCH),
-        kernel: None,
+        os,
+        kernel: sysctl_text(c"kern.osrelease").map(|release| format!("Darwin {release}")),
         desktop: None,
-        cpu: None,
+        cpu: sysctl_text(c"machdep.cpu.brand_string"),
         threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
-        memory: None,
-        memory_available: None,
+        memory: sysctl_u64(c"hw.memsize"),
+        memory_available: memory_available(),
         install: "Standalone".into(),
         program: std::env::current_exe().ok(),
         settings: system_info::tidy_path(&settings_path(), Some(&home)),
-        font: None,
+        font: font_path(),
         helpers: HELPERS.map(|h| (h, on_path(h))).to_vec(),
         home: Some(home),
     }
+}
+
+/// The text `sysctl` gives for `name`, if it's there.
+fn sysctl_text(name: &std::ffi::CStr) -> Option<String> {
+    let mut size = 0usize;
+    if unsafe { libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    if unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    let text = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_string_lossy().trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The number `sysctl` gives for `name`, if it's a 64-bit one.
+fn sysctl_u64(name: &std::ffi::CStr) -> Option<u64> {
+    let mut value = 0u64;
+    let mut size = std::mem::size_of::<u64>();
+    let ok = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut value as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
+    (ok && size == std::mem::size_of::<u64>()).then_some(value)
+}
+
+/// Memory that can be had without swapping: free and inactive pages, from the Mach host's
+/// statistics (as `vm_stat` shows them).
+fn memory_available() -> Option<u64> {
+    let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    #[allow(deprecated)]
+    let host = unsafe { libc::mach_host_self() };
+    let status = unsafe { libc::host_statistics64(host, libc::HOST_VM_INFO64, (&mut stats as *mut libc::vm_statistics64).cast(), &mut count) };
+    extern "C" {
+        /// Not in `libc`: gives back the port `mach_host_self` gave.
+        fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
+    }
+    #[allow(deprecated)]
+    unsafe {
+        mach_port_deallocate(libc::mach_task_self(), host)
+    };
+    if status != libc::KERN_SUCCESS {
+        return None;
+    }
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    Some((u64::from(stats.free_count) + u64::from(stats.inactive_count)) * page)
+}
+
+/// `text` with each keyboard shortcut in it ("Ctrl+Shift+S", "Ctrl+scroll") as a Mac writes it:
+/// the modifiers' symbols in Apple's order, then the key, with no plus ("⇧⌘S", "⌘-scroll"). RSnip's
+/// in-app shortcuts use Command here (egui's `Modifiers::COMMAND`), so Ctrl is ⌘; Alt is ⌥.
+pub(super) fn mac_keys(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (mut command, mut option, mut shift) = (false, false, false);
+        let mut chord = rest;
+        loop {
+            if let Some(after) = chord.strip_prefix("Ctrl+") {
+                command = true;
+                chord = after;
+            } else if let Some(after) = chord.strip_prefix("Alt+") {
+                option = true;
+                chord = after;
+            } else if let Some(after) = chord.strip_prefix("Shift+") {
+                shift = true;
+                chord = after;
+            } else {
+                break;
+            }
+        }
+        // A shortcut starts a word: "Ctrl+" inside one isn't.
+        let starts_word = !out.chars().next_back().is_some_and(char::is_alphanumeric);
+        let key_len = match chord.chars().next() {
+            Some(c) if c.is_ascii_alphanumeric() => chord.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(chord.len()),
+            Some(c) if !c.is_whitespace() => c.len_utf8(),
+            _ => 0,
+        };
+        if chord.len() == rest.len() || !starts_word || key_len == 0 {
+            let c = rest.chars().next().expect("not empty");
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let key = &chord[..key_len];
+        for (held, symbol) in [(option, '⌥'), (shift, '⇧'), (command, '⌘')] {
+            if held {
+                out.push(symbol);
+            }
+        }
+        // A key is one character or a key's name ("PgUp"); a word ("scroll") is something done.
+        if key.len() > 1 && key.chars().all(|c| c.is_ascii_lowercase()) {
+            out.push('-');
+        }
+        out.push_str(key);
+        rest = &chord[key_len..];
+    }
+    out
 }
 
 /// Why H.265 can't be chosen.
@@ -145,4 +504,114 @@ pub fn ocr() -> Option<super::super::env::Ocr> {
 /// Vision's text recognition word by word, for copying text out of an image, once it's there.
 pub fn read_words() -> Option<super::super::env::ReadWords> {
     crate::mac::ocr::AVAILABLE.then(|| std::sync::Arc::new(crate::mac::ocr::read_words) as super::super::env::ReadWords)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_its_files_in_application_support_and_tests_keep_theirs_elsewhere() {
+        assert_eq!(support_dir_in(Path::new("/Users/a")), Path::new("/Users/a/Library/Application Support/RSnip"));
+        let real = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+        for path in [settings_path(), runtime_dir(), launch_agent_file(), crate::crash::dir()] {
+            assert!(!path.starts_with(real.join("Library")), "{} is the real one", path.display());
+        }
+        let support = support_dir().unwrap();
+        assert_eq!(settings_path(), support.join("settings.json"));
+        assert_eq!(runtime_dir(), support.join("run"));
+        assert_eq!(crate::crash::dir(), support.join("crashes"));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(runtime_dir()).unwrap().permissions().mode() & 0o777, 0o700, "private");
+    }
+
+    #[test]
+    fn writes_a_launch_agent_for_this_program() {
+        let exe = Path::new("/Applications/R & D <tools>/RSnip.app/Contents/MacOS/rsnip");
+        let text = launch_agent(exe);
+        assert!(text.contains("<key>Label</key>\n\t<string>io.github.dhiorns15.RSnip</string>"));
+        assert!(text.contains("<string>/Applications/R &amp; D &lt;tools&gt;/RSnip.app/Contents/MacOS/rsnip</string>\n\t\t<string>--tray</string>"));
+        assert!(text.contains("<key>RunAtLoad</key>\n\t<true/>") && text.contains("<string>Aqua</string>"));
+        assert!(!text.contains("R & D"), "escaped");
+        assert_eq!(xml_escape(r#"a"b'c"#), "a&quot;b&apos;c");
+
+        let dir = crate::gallery::tests::sandbox_dir("launch-agent");
+        let file = dir.join("LaunchAgents").join("io.github.dhiorns15.RSnip.plist");
+        assert!(!starts_at_sign_in(&file, exe));
+        assert!(set_start_at_sign_in(&file, exe, true));
+        assert!(starts_at_sign_in(&file, exe));
+        assert!(!starts_at_sign_in(&file, Path::new("/elsewhere/rsnip")), "it runs another copy");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert!(set_start_at_sign_in(&file, exe, false));
+        assert!(!starts_at_sign_in(&file, exe));
+        assert!(std::fs::read_dir(file.parent().unwrap()).unwrap().next().is_none(), "nothing left");
+        assert!(set_start_at_sign_in(&file, exe, false), "off already");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finds_where_macos_saves_screenshots() {
+        let home = Path::new("/Users/a");
+        assert_eq!(expand_home("~/Pictures/Shots", home), Path::new("/Users/a/Pictures/Shots"));
+        assert_eq!(expand_home("~", home), home);
+        assert_eq!(expand_home("/Volumes/Work/Shots", home), Path::new("/Volumes/Work/Shots"));
+        assert_eq!(expand_home("~bob/x", home), Path::new("~bob/x"), "someone else's isn't this one's");
+        assert!(legacy_save_folder().is_absolute());
+    }
+
+    #[test]
+    fn reads_the_screenshot_mark() {
+        assert!(plist_true(TRUE_PLIST));
+        assert!(!plist_true(b"bplist00\x08"), "false");
+        assert!(plist_true(b"<?xml version=\"1.0\"?><plist version=\"1.0\"> <true/> </plist>"));
+        assert!(!plist_true(b"") && !plist_true(b"1"));
+        let dir = crate::gallery::tests::sandbox_dir("screen-capture-mark");
+        let (marked, plain, unmarked) = (dir.join("a.png"), dir.join("b.png"), dir.join("c.png"));
+        for f in [&marked, &plain, &unmarked] {
+            std::fs::write(f, b"png").unwrap();
+        }
+        mark_as_screen_capture(&marked, TRUE_PLIST);
+        mark_as_screen_capture(&unmarked, b"bplist00\x08\x08\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x09");
+        assert!(is_screen_capture(&marked));
+        assert!(!is_screen_capture(&plain) && !is_screen_capture(&unmarked) && !is_screen_capture(&dir.join("none.png")));
+        let link = dir.join("link.png");
+        std::os::unix::fs::symlink(&marked, &link).unwrap();
+        assert!(!is_screen_capture(&link), "a link isn't one");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chooses_files_by_their_extension() {
+        assert_eq!(extensions("*.sxcu"), ["sxcu"]);
+        assert_eq!(extensions("*.jpg;*.jpeg"), ["jpg", "jpeg"]);
+        assert!(extensions("*").is_empty() && extensions("*.t*t").is_empty());
+    }
+
+    #[test]
+    fn writes_shortcuts_as_a_mac_does() {
+        for (text, mac) in [
+            ("Undo (Ctrl+Z)", "Undo (⌘Z)"),
+            ("Save as a new file (Ctrl+Shift+S)", "Save as a new file (⇧⌘S)"),
+            ("Ctrl+A", "⌘A"),
+            ("Ctrl+0", "⌘0"),
+            ("Ctrl+scroll to zoom", "⌘-scroll to zoom"),
+            ("Cut the annotation: Ctrl+V pastes it", "Cut the annotation: ⌘V pastes it"),
+            ("Alt+Shift+Ctrl+]", "⌥⇧⌘]"),
+            ("hold Shift to snap to 45° (A)", "hold Shift to snap to 45° (A)"),
+            ("then copy it with Ctrl+C. Double-click", "then copy it with ⌘C. Double-click"),
+            ("NotCtrl+C, Ctrl+ alone", "NotCtrl+C, Ctrl+ alone"),
+        ] {
+            assert_eq!(mac_keys(text), mac, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_annotation_font_has_what_annotations_are_written_with() {
+        use ab_glyph::Font;
+        let font = ab_glyph::FontVec::try_from_vec(font_bytes().expect("a font")).unwrap();
+        // Arial Bold has no ✓, which shows as a box (in the preview too).
+        for c in "AZaz09 .,:;!?'\"()[]{}&@#%*+-=/<>€£$©°±×÷–—‘’“”…•→←↑↓".chars() {
+            assert_ne!(font.glyph_id(c).0, 0, "{c:?} in {:?}", font_path());
+        }
+    }
 }
