@@ -1162,11 +1162,11 @@ pub fn request_file() -> PathBuf {
     return std::env::temp_dir().join("rsnip-gallery-request.txt");
 }
 
-/// Whether a window can be scrolled and captured here: on Windows, and on an X11 desktop (on
+/// Whether a window can be scrolled and captured here: on Windows, macOS, and an X11 desktop (on
 /// Wayland an app can't scroll another's windows).
 fn scrolls() -> bool {
     #[cfg(not(windows))]
-    return super::screenshot::x11();
+    return super::screenshot::scrolls();
     #[cfg(windows)]
     return true;
 }
