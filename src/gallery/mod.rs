@@ -1368,7 +1368,12 @@ impl App {
                 return;
             }
             TextStatus::Unavailable => {
-                ui.label(RichText::new("Copying text needs Tesseract: install the tesseract-ocr package, then reopen RSnip").color(muted));
+                #[cfg(not(target_os = "macos"))]
+                let why = "Copying text needs Tesseract: install the tesseract-ocr package, then reopen RSnip";
+                // Vision is always there, so this isn't normally reached.
+                #[cfg(target_os = "macos")]
+                let why = "Copying text needs text recognition, which isn't available here";
+                ui.label(RichText::new(why).color(muted));
                 return;
             }
         };
@@ -1792,10 +1797,18 @@ pub fn move_into_place(working: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-/// RSnip's icon for a window's title bar and taskbar button.
+/// RSnip's icon for a window's title bar and taskbar button. On macOS eframe makes it the Dock
+/// icon while RSnip runs, so it's drawn there as the app's icon is (see `icon_art::render_mac`),
+/// and 256 pixels across: the Dock at its largest, on a Retina screen.
 fn window_icon() -> Arc<egui::IconData> {
+    #[cfg(not(target_os = "macos"))]
     let size = 64;
+    #[cfg(not(target_os = "macos"))]
     let bgra = crate::icon_art::render(size);
+    #[cfg(target_os = "macos")]
+    let size = 256;
+    #[cfg(target_os = "macos")]
+    let bgra = crate::icon_art::render_mac(size);
     let rgba = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     Arc::new(egui::IconData { rgba, width: size as u32, height: size as u32 })
 }
@@ -2193,6 +2206,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(back.dimensions(), (30, 20));
         assert!(back.get_pixel(15, 10).0.iter().all(|&c| c > 245), "transparency flattens to white");
+    }
+
+    /// The Dock icon is the app icon's inset drawing, not the full-bleed tile.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_window_icon_is_drawn_as_macos_app_icons_are() {
+        let icon = super::window_icon();
+        let n = icon.width as usize;
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&icon.rgba[(y * n + x) * 4..][..4]).unwrap();
+        for (x, y) in [(0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1)] {
+            assert_eq!(at(x, y)[3], 0, "corner {x},{y}");
+        }
+        // The full-bleed tile reaches 3% from the edge; this one stops well short of it.
+        assert_eq!(at(n * 6 / 100, n / 2)[3], 0, "the margin");
+        // Above the white dot in the middle.
+        assert_eq!(at(n / 2, n * 37 / 100), [37, 99, 235, 255], "the tile");
     }
 
     #[test]

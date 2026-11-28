@@ -16,9 +16,6 @@ use objc2_vision::{VNErrorCode, VNErrorDomain, VNImageRequestHandler, VNRecogniz
 
 use crate::gallery::words::{self, Word};
 
-/// Whether text can be read here: Vision has it on every macOS RSnip runs on.
-pub const AVAILABLE: bool = true;
-
 /// The text in the image file at `path`, for search: a line of text per line, words joined by
 /// spaces. It reads the whole library in the background, so at a low priority (see `QUIET`), as Linux
 /// reads it at the lowest. A GIF is read by its first frame.

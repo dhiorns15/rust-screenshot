@@ -1,6 +1,6 @@
 //! The text recognised in an image, word by word with where each word is, so the editor's Copy
-//! text tool can select it. Windows' own engine reads it there; elsewhere Tesseract does, when it's
-//! installed.
+//! text tool can select it. Windows' own engine reads it there, Vision on macOS, and Tesseract on
+//! Linux, when it's installed.
 
 use eframe::egui::{vec2, Pos2, Rect};
 
