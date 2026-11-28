@@ -1,7 +1,7 @@
 //! The library on macOS: what Linux's desktop services (see `linux`) are here. Opening files and
-//! showing them in Finder use `/usr/bin/open`, and RSnip's own files are in Application Support;
-//! the rest says it isn't available on macOS yet, or gives nothing, until the packages that port
-//! each part fill it in. What macOS shares with Linux is in `unix`.
+//! showing them in Finder use `/usr/bin/open`, the choosers are AppKit's `NSOpenPanel`, RSnip
+//! starts at sign-in through a LaunchAgent, and its own files are in Application Support. Text
+//! recognition is Vision's (P3). What macOS shares with Linux is in `unix`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -193,14 +193,84 @@ pub fn show_in_folder(path: &Path) {
     reap(Command::new("/usr/bin/open").arg("-R").arg(path).spawn());
 }
 
-/// The folder chooser (P1 brings macOS's own).
-pub fn pick_folder(_title: &str, _current: &Path) -> Result<Option<PathBuf>, String> {
-    Err("Choosing a folder isn't available on macOS yet".into())
+/// The folder chooser, starting in `current`; `None` if it was cancelled.
+pub fn pick_folder(title: &str, current: &Path) -> Result<Option<PathBuf>, String> {
+    let (title, current) = (title.to_owned(), current.to_owned());
+    on_main_thread(move |mtm| choose(mtm, &title, Some(&current), None))?
 }
 
-/// The file chooser (P1 brings macOS's own).
-pub fn pick_file(_title: &str, _filter: (&str, &str)) -> Result<Option<PathBuf>, String> {
-    Err("Choosing a file isn't available on macOS yet".into())
+/// The file chooser, offering only the files matching `filter` (a name, and a pattern like
+/// "*.sxcu"); `None` if it was cancelled.
+pub fn pick_file(title: &str, (_name, pattern): (&str, &str)) -> Result<Option<PathBuf>, String> {
+    let (title, extensions) = (title.to_owned(), extensions(pattern));
+    if extensions.is_empty() {
+        return Err(format!("Can't offer files matching {pattern}"));
+    }
+    on_main_thread(move |mtm| choose(mtm, &title, None, Some(&extensions)))?
+}
+
+/// The extensions in a pattern like "*.png" or "*.jpg;*.jpeg", without their dots.
+fn extensions(pattern: &str) -> Vec<String> {
+    pattern
+        .split([';', ',', ' '])
+        .filter_map(|p| p.trim().strip_prefix("*."))
+        .filter(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Runs `work` on the main thread, where AppKit's panels must be, and waits for what it gives.
+/// The choosers are asked for from a worker thread (see `Env::pick_folder`) while eframe's event
+/// loop runs the main one, which runs what's put on the main queue between events.
+fn on_main_thread<T: Send + 'static>(work: impl FnOnce(objc2::MainThreadMarker) -> T + Send + 'static) -> Result<T, String> {
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        return Ok(work(mtm));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let mtm = objc2::MainThreadMarker::new().expect("the main queue runs on the main thread");
+        let _ = tx.send(work(mtm));
+    });
+    rx.recv().map_err(|_| "The chooser closed without an answer".to_owned())
+}
+
+/// Shows an open panel and waits for it (modally): for a folder, starting in `folder`, or with
+/// `extensions` for a file of one of those types.
+fn choose(mtm: objc2::MainThreadMarker, title: &str, folder: Option<&Path>, extensions: Option<&[String]>) -> Result<Option<PathBuf>, String> {
+    use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    let panel = NSOpenPanel::openPanel(mtm);
+    let choosing_folder = extensions.is_none();
+    panel.setCanChooseDirectories(choosing_folder);
+    panel.setCanChooseFiles(!choosing_folder);
+    panel.setCanCreateDirectories(choosing_folder);
+    panel.setAllowsMultipleSelection(false);
+    panel.setResolvesAliases(true);
+    // Open panels have no title bar now; the message is where the question shows.
+    panel.setTitle(Some(&NSString::from_str(title)));
+    panel.setMessage(Some(&NSString::from_str(title)));
+    if choosing_folder {
+        panel.setPrompt(Some(&NSString::from_str("Choose")));
+    }
+    if let Some(folder) = folder.filter(|f| f.is_dir()) {
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&folder.to_string_lossy()), true);
+        panel.setDirectoryURL(Some(&url));
+    }
+    if let Some(extensions) = extensions {
+        let types: Vec<_> = extensions.iter().map(|ext| NSString::from_str(ext)).collect();
+        // allowedContentTypes needs UTType (UniformTypeIdentifiers), which RSnip doesn't bind; the
+        // extensions still work.
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
+    }
+    // Settings may not be the active app (its windows are accessory ones), so the panel comes
+    // forward with it.
+    NSApplication::sharedApplication(mtm).activate();
+    if panel.runModal() != NSModalResponseOK {
+        return Ok(None);
+    }
+    let path = panel.URL().and_then(|url| url.path()).map(|p| PathBuf::from(p.to_string()));
+    path.map(Some).ok_or_else(|| "macOS didn't say what was chosen".to_owned())
 }
 
 /// The font for text annotations: none of the system's yet (P1), so the one egui bundles.
@@ -289,5 +359,12 @@ mod tests {
         assert!(std::fs::read_dir(file.parent().unwrap()).unwrap().next().is_none(), "nothing left");
         assert!(set_start_at_sign_in(&file, exe, false), "off already");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chooses_files_by_their_extension() {
+        assert_eq!(extensions("*.sxcu"), ["sxcu"]);
+        assert_eq!(extensions("*.jpg;*.jpeg"), ["jpg", "jpeg"]);
+        assert!(extensions("*").is_empty() && extensions("*.t*t").is_empty());
     }
 }
