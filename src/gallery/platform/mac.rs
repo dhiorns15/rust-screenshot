@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::super::system_info::{self, Host};
-use super::unix::{first_private, home, on_path, private_dir, reap, with_clipboard, Package};
+use super::unix::{first_private, home, on_path, private_dir, program, reap, with_clipboard, Package};
+
+/// The id RSnip goes by on macOS (its bundle id, and its LaunchAgent's label).
+const BUNDLE_ID: &str = "io.github.dhiorns15.RSnip";
 
 /// The home folder RSnip keeps its own files under: the user's, except in tests, which have one
 /// of their own in the temp folder so that none writes into the real `~/Library`. `None` without
@@ -30,14 +33,89 @@ pub fn support_dir() -> Option<PathBuf> {
     own_home().map(|home| support_dir_in(&home))
 }
 
-/// RSnip can't start when you sign in on macOS yet.
-pub fn start_with_windows() -> bool {
-    false
+/// The LaunchAgent that starts RSnip's background icon when you sign in.
+fn launch_agent_file() -> PathBuf {
+    own_home().unwrap_or_else(home).join("Library").join("LaunchAgents").join(format!("{BUNDLE_ID}.plist"))
 }
 
-/// False if it couldn't be changed: turning it on can't be done yet, and off it already is.
+/// RSnip starts in the background when you sign in: its LaunchAgent is there and runs this program.
+pub fn start_with_windows() -> bool {
+    starts_at_sign_in(&launch_agent_file(), &program())
+}
+
+/// False if it couldn't be changed. It takes effect at the next sign-in, like Linux's autostart
+/// entry: nothing is started or stopped now.
 pub fn set_start_with_windows(on: bool) -> bool {
-    !on
+    set_start_at_sign_in(&launch_agent_file(), &program(), on)
+}
+
+/// Whether the LaunchAgent `file` is there and runs `exe`.
+fn starts_at_sign_in(file: &Path, exe: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| text.contains(&format!("<string>{}</string>", xml_escape(&exe.to_string_lossy()))))
+}
+
+/// Writes the LaunchAgent `file` to run `exe --tray` at sign-in, or removes it; false if that
+/// couldn't be done. It's written beside itself first and moved into place, so launchd never
+/// reads half of one.
+fn set_start_at_sign_in(file: &Path, exe: &Path, on: bool) -> bool {
+    if !on {
+        return std::fs::remove_file(file).is_ok() || !file.exists();
+    }
+    let Some(dir) = file.parent().filter(|dir| std::fs::create_dir_all(dir).is_ok()) else { return false };
+    let temp = dir.join(format!(".{BUNDLE_ID}.plist.tmp"));
+    let written = std::fs::write(&temp, launch_agent(exe)).and_then(|()| {
+        use std::os::unix::fs::PermissionsExt;
+        // launchd won't load one that others can change.
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&temp, file)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written.is_ok()
+}
+
+/// The LaunchAgent that runs `exe --tray` when you sign in, in the desktop (Aqua) session only.
+fn launch_agent(exe: &Path) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{BUNDLE_ID}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{}</string>
+		<string>--tray</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
+"#,
+        xml_escape(&exe.to_string_lossy())
+    )
+}
+
+/// `text` as XML character data.
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// The folder for RSnip's lock files, the requests its processes leave each other, and passing
@@ -178,7 +256,7 @@ mod tests {
     fn keeps_its_files_in_application_support_and_tests_keep_theirs_elsewhere() {
         assert_eq!(support_dir_in(Path::new("/Users/a")), Path::new("/Users/a/Library/Application Support/RSnip"));
         let real = std::env::var_os("HOME").map(PathBuf::from).unwrap();
-        for path in [settings_path(), runtime_dir(), crate::crash::dir()] {
+        for path in [settings_path(), runtime_dir(), launch_agent_file(), crate::crash::dir()] {
             assert!(!path.starts_with(real.join("Library")), "{} is the real one", path.display());
         }
         let support = support_dir().unwrap();
@@ -187,5 +265,29 @@ mod tests {
         assert_eq!(crate::crash::dir(), support.join("crashes"));
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(runtime_dir()).unwrap().permissions().mode() & 0o777, 0o700, "private");
+    }
+
+    #[test]
+    fn writes_a_launch_agent_for_this_program() {
+        let exe = Path::new("/Applications/R & D <tools>/RSnip.app/Contents/MacOS/rsnip");
+        let text = launch_agent(exe);
+        assert!(text.contains("<key>Label</key>\n\t<string>io.github.dhiorns15.RSnip</string>"));
+        assert!(text.contains("<string>/Applications/R &amp; D &lt;tools&gt;/RSnip.app/Contents/MacOS/rsnip</string>\n\t\t<string>--tray</string>"));
+        assert!(text.contains("<key>RunAtLoad</key>\n\t<true/>") && text.contains("<string>Aqua</string>"));
+        assert!(!text.contains("R & D"), "escaped");
+        assert_eq!(xml_escape(r#"a"b'c"#), "a&quot;b&apos;c");
+
+        let dir = crate::gallery::tests::sandbox_dir("launch-agent");
+        let file = dir.join("LaunchAgents").join("io.github.dhiorns15.RSnip.plist");
+        assert!(!starts_at_sign_in(&file, exe));
+        assert!(set_start_at_sign_in(&file, exe, true));
+        assert!(starts_at_sign_in(&file, exe));
+        assert!(!starts_at_sign_in(&file, Path::new("/elsewhere/rsnip")), "it runs another copy");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert!(set_start_at_sign_in(&file, exe, false));
+        assert!(!starts_at_sign_in(&file, exe));
+        assert!(std::fs::read_dir(file.parent().unwrap()).unwrap().next().is_none(), "nothing left");
+        assert!(set_start_at_sign_in(&file, exe, false), "off already");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

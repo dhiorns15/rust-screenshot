@@ -338,7 +338,8 @@ impl SettingsApp {
                 if row(ui, title, "Put the icon there when you sign in, without opening the library", |ui| theme::switch(ui, &mut start, title)).changed()
                     && !self.env.set_start_with_windows(start)
                 {
-                    self.note = Some("Couldn't change that: writing the autostart entry failed.".into());
+                    let failed = if cfg!(target_os = "macos") { "Couldn't change that: writing RSnip's LaunchAgent (in ~/Library/LaunchAgents) failed." } else { "Couldn't change that: writing the autostart entry failed." };
+                    self.note = Some(failed.into());
                 }
             });
         });
