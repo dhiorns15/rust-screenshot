@@ -1,7 +1,7 @@
 //! The library on macOS: what Linux's desktop services (see `linux`) are here. Opening files and
 //! showing them in Finder use `/usr/bin/open`, the choosers are AppKit's `NSOpenPanel`, RSnip
 //! starts at sign-in through a LaunchAgent, and its own files are in Application Support. Text
-//! recognition is Vision's (P3). What macOS shares with Linux is in `unix`.
+//! recognition is Vision's (see `mac::ocr`). What macOS shares with Linux is in `unix`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
