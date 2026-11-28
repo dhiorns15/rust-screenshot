@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  What RSnip needs under the hardened runtime, which installer/macos/build.sh turns on when it signs
+  with a certificate (notarization requires it). Without these, the runtime refuses the camera and
+  the microphone whatever the user allows.
+
+  Nothing else is needed: screen recording (ScreenCaptureKit) and the scroll events of scrolling
+  capture are allowed by the user in System Settings, not by entitlements; RSnip starts itself as a
+  plain process, keeps passwords in the login keychain, and loads only the system's libraries.
+-->
+<plist version="1.0">
+<dict>
+	<!-- The camera's bubble in recordings. -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
+	<!-- Recording the microphone. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

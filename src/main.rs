@@ -46,7 +46,8 @@ enum Action {
     SystemInfo,
     CheckRecording,
     TrayQuit,
-    WriteIcon(String),
+    /// Where to save the icon, and how many pixels across if not 256 (see `gallery::write_icon`).
+    WriteIcon(String, Option<u32>),
     Update,
     Capture(gallery::Capture),
     /// The library, with a file selected if there is one.
@@ -83,7 +84,7 @@ fn action(args: &[String]) -> Action {
         }
     }
     if let Some(path) = after("--write-icon", 1) {
-        return Action::WriteIcon(path);
+        return Action::WriteIcon(path, after("--write-icon", 2).and_then(|n| n.parse().ok()));
     }
     if has("--update") {
         return Action::Update;
@@ -121,8 +122,8 @@ fn main() {
         Action::SystemInfo => gallery::print_system_info(),
         Action::CheckRecording => gallery::check_recording(),
         Action::TrayQuit => gallery::quit_background(),
-        Action::WriteIcon(path) => {
-            if let Err(e) = gallery::write_icon(std::path::Path::new(&path)) {
+        Action::WriteIcon(path, pixels) => {
+            if let Err(e) = gallery::write_icon(std::path::Path::new(&path), pixels) {
                 eprintln!("Couldn't write the icon: {e}");
                 std::process::exit(1);
             }
@@ -197,7 +198,9 @@ mod tests {
         assert_eq!(action("--system-info"), Action::SystemInfo);
         assert_eq!(action("--check-recording"), Action::CheckRecording);
         assert_eq!(action("--tray-quit"), Action::TrayQuit);
-        assert_eq!(action("--write-icon /tmp/rsnip.png"), Action::WriteIcon("/tmp/rsnip.png".into()));
+        assert_eq!(action("--write-icon /tmp/rsnip.png"), Action::WriteIcon("/tmp/rsnip.png".into(), None));
+        assert_eq!(action("--write-icon /tmp/rsnip.png 1024"), Action::WriteIcon("/tmp/rsnip.png".into(), Some(1024)));
+        assert_eq!(action("--write-icon /tmp/rsnip.png --full"), Action::WriteIcon("/tmp/rsnip.png".into(), None), "no size");
         assert_eq!(action("--record --full"), Action::Record, "recording was first");
     }
 
