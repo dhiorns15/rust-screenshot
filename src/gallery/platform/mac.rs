@@ -138,9 +138,16 @@ pub fn runtime_dir() -> PathBuf {
     })
 }
 
-/// macOS places the capture panel by itself until the menu-bar icon can say where it is (P8).
-pub fn flyout_anchor(_at: Option<(i32, i32)>, _moved_to: Option<(i32, i32)>) -> Option<super::super::capture_panel::Anchor> {
-    None
+/// Where the capture panel goes: just below the menu bar, under `at` (the middle of the menu-bar
+/// icon's bottom edge, in points from the top left of the main display, when the icon was
+/// clicked), else under the pointer (opened from the icon's menu, which is under it, or
+/// `rsnip --capture-panel`), on that display. It isn't remembered where it was moved to, as
+/// Windows does (`moved_to`): a panel under the menu bar opens under it again.
+pub fn flyout_anchor(at: Option<(i32, i32)>, _moved_to: Option<(i32, i32)>) -> Option<super::super::capture_panel::Anchor> {
+    use crate::mac::app;
+    let under = at.map_or_else(app::pointer, |(x, y)| eframe::egui::Pos2::new(x as f32, y as f32));
+    let (cursor, work, scale) = app::panel_anchor(under, &app::screens(), super::super::capture_panel::WIDTH)?;
+    Some(super::super::capture_panel::Anchor { cursor, work, scale, moved: false })
 }
 
 /// A copy on macOS never comes from a Linux package.

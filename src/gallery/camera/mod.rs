@@ -319,6 +319,11 @@ pub fn run(args: &[String]) {
             }
             #[cfg(windows)]
             without_a_frame(cc);
+            // On top on every Space, out of the Dock and ⌘Tab, and seen by screen recordings.
+            #[cfg(target_os = "macos")]
+            if let Some(window) = crate::mac::app::ns_window(cc) {
+                crate::mac::app::float(&window);
+            }
             let events = env.open_camera(launch.device.clone(), &cc.egui_ctx);
             Ok(Box::new(CameraBubble::new(&cc.egui_ctx, env, events, launch, true)))
         }),

@@ -2,8 +2,8 @@
 //! icon's menu): choose what to capture or record, change the options that matter for it, and
 //! press the big red button. On Windows it sits above the tray icon, in the corner by where it was
 //! clicked, until it's dragged somewhere else (by any empty part of it), and then opens where it
-//! was left; elsewhere the desktop places it. It closes on Esc or its ×, and when another window is
-//! clicked unless it's pinned to stay open.
+//! was left; on macOS just below the menu-bar icon; elsewhere the desktop places it. It closes on
+//! Esc or its ×, and when another window is clicked unless it's pinned to stay open.
 //!
 //! The switches are the same settings as in the Settings window, with the same rows (see
 //! `settings_rows`), and tell the running tray app to apply them. What's being captured, and which
@@ -122,6 +122,11 @@ pub fn run() {
             #[cfg(not(any(windows, target_os = "macos")))]
             if let Some(window) = x11_window(cc) {
                 let _ = keep_off_the_taskbar(window);
+            }
+            // Above other windows on every Space (an accessory app's, so out of the Dock and ⌘Tab).
+            #[cfg(target_os = "macos")]
+            if let Some(window) = crate::mac::app::ns_window(cc) {
+                crate::mac::app::float(&window);
             }
             Ok(Box::new(CapturePanel::new(&cc.egui_ctx, env, anchor, asked)))
         }),
@@ -881,6 +886,38 @@ mod tests {
         // Against the edge is fine; past it, it comes back on.
         assert_eq!(moved(0.0, 0.0).top_left(size), Pos2::ZERO);
         assert_eq!(moved(1800.0, 1000.0).top_left(size), Pos2::new(1920.0 - 650.0, 1040.0 - 240.0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opens_below_the_menu_bar_icon_on_its_display() {
+        use crate::mac::app::{panel_anchor, Screen};
+        let rect = |x: f32, y: f32, width: f32, height: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+        // A MacBook's display (33 point menu bar, Dock along the bottom) at two pixels a point, and
+        // one to the left and 200 points higher at one (25 point menu bar, no Dock).
+        let laptop = Screen { frame: rect(0.0, 0.0, 1512.0, 982.0), visible: rect(0.0, 33.0, 1512.0, 879.0), scale: 2.0 };
+        let left = Screen { frame: rect(-1920.0, -200.0, 1920.0, 1080.0), visible: rect(-1920.0, -175.0, 1920.0, 1055.0), scale: 1.0 };
+        let screens = [laptop, left];
+        // Its top left in points, as `run` and `fit` put it.
+        let size = Vec2::new(WIDTH, HEIGHT);
+        let place = |x: f32, y: f32, screens: &[Screen]| {
+            let (cursor, work, scale) = panel_anchor(Pos2::new(x, y), screens, WIDTH).expect("a display");
+            Anchor { cursor, work, scale, moved: false }.top_left(size * scale) / scale
+        };
+        assert_eq!(place(760.0, 33.0, &screens), Pos2::new(760.0 - WIDTH / 2.0, 33.0 + GAP), "centred under the icon, below the menu bar");
+        assert_eq!(place(1200.0, 33.0, &screens), Pos2::new(1512.0 - GAP - WIDTH, 33.0 + GAP), "kept off the right edge");
+        assert_eq!(place(100.0, 33.0, &screens), Pos2::new(GAP, 33.0 + GAP), "and the left");
+        assert_eq!(place(500.0, 600.0, &screens), Pos2::new(500.0 - WIDTH / 2.0, 33.0 + GAP), "under the pointer, still below the menu bar");
+        assert_eq!(place(-300.0, -175.0, &screens), Pos2::new(-GAP - WIDTH, -175.0 + GAP), "on the display the icon's on");
+        assert_eq!(place(-1800.0, -175.0, &screens), Pos2::new(-1920.0 + GAP, -175.0 + GAP));
+        assert_eq!(place(5000.0, 5000.0, &screens), place(5000.0, 33.0, &[laptop]), "off every display: the main one");
+        let dock_left = Screen { visible: rect(80.0, 33.0, 1432.0, 949.0), ..laptop };
+        assert_eq!(place(100.0, 33.0, &[dock_left]), Pos2::new(80.0 + GAP, 33.0 + GAP), "beside a Dock on the left");
+        assert_eq!(panel_anchor(Pos2::ZERO, &[], WIDTH), None, "no displays");
+        // It grows downwards as its content does.
+        let (cursor, work, scale) = panel_anchor(Pos2::new(760.0, 33.0), &screens, WIDTH).unwrap();
+        let taller = Anchor { cursor, work, scale, moved: false }.top_left(Vec2::new(WIDTH, 400.0) * scale) / scale;
+        assert_eq!(taller.y, 33.0 + GAP);
     }
 
     #[test]
