@@ -124,7 +124,10 @@ mod tests {
                 self.0.read(buf)
             }
         }
+        let started = Instant::now();
         write_gif(Slow(std::io::Cursor::new(raw)), std::fs::File::create(&path).unwrap(), (w as u32, h as u32)).unwrap();
+        // In hundredths of a second, as a GIF's delays are.
+        let took = (started.elapsed().as_millis() / 10) as u16;
         let mut decoder = gif::DecodeOptions::new().read_info(std::fs::File::open(&path).unwrap()).unwrap();
         let mut delays = Vec::new();
         while let Some(frame) = decoder.read_next_frame().unwrap() {
@@ -132,7 +135,9 @@ mod tests {
         }
         std::fs::remove_file(&path).unwrap();
         assert_eq!(delays.len(), 3);
-        assert!(delays[0] >= 2 && delays[0] <= 6, "about as long as it was shown: {delays:?}");
+        // No less than the 30 ms it was read after, and no more than it all took: on a busy machine
+        // (a hosted Mac, say) the frames come further apart than they were sent.
+        assert!(delays[0] >= 2 && delays[0] + delays[1] <= took + 2, "about as long as it was shown: {delays:?} in {took}");
         assert_eq!(delays[2], 8, "the last gets a frame's time");
     }
 }
