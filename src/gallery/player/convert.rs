@@ -576,7 +576,11 @@ mod tests {
         // Taken as soon as it starts.
         let job = Converting::start(&src, Duration::ZERO, Duration::from_secs(2), None).unwrap();
         job.cancel();
-        assert_eq!(wait(&job), Ok(None));
+        match wait(&job) {
+            // Without an H.264 encoder it fails before it sees it was stopped.
+            Err(e) if e.contains("encoder") || e.contains("GStreamer") => return crate::testing::skipped(e),
+            stopped => assert_eq!(stopped, Ok(None)),
+        }
         let working = dir.join(".rsnip").join("Recording.mp4");
         assert!(!dir.join("Recording.mp4").exists() && !working.exists(), "nothing left behind");
 
