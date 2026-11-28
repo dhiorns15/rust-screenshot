@@ -7,8 +7,8 @@
 //! Wayland). Small, medium and large buttons show on hover; for a recording, which would take them
 //! in, there are none, and the mouse wheel changes its size instead.
 //!
-//! The pictures come from Media Foundation on Windows (`mf`), and GStreamer's Video4Linux source
-//! elsewhere (`gst`).
+//! The pictures come from Media Foundation on Windows (`mf`), AVFoundation on macOS (`avf`), and
+//! GStreamer's Video4Linux source elsewhere (`gst`).
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
@@ -35,7 +35,6 @@ mod mf;
 
 pub const TITLE: &str = "RSnip Camera";
 /// The pictures are this many pixels square: enough for the largest bubble at 175%.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const SIDE: usize = 480;
 /// How far in from the recorded area's corner it sits, in points.
 pub const MARGIN: f32 = 16.0;
@@ -167,7 +166,6 @@ fn point(text: &str) -> Option<(i32, i32)> {
 }
 
 /// What a camera sends.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Event {
     /// A picture, and when the camera took it.
     Picture(ColorImage, Instant),
@@ -183,11 +181,10 @@ pub struct Sink {
     ctx: Option<egui::Context>,
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Sink {
     /// Passes a picture that's just come on, or drops it if the one before hasn't been taken yet.
     /// False once nothing is looking.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     pub fn picture(&self, image: ColorImage) -> bool {
         self.picture_taken(image, Instant::now())
     }
