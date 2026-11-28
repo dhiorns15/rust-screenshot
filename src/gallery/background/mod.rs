@@ -152,6 +152,12 @@ const TRAY_WAIT: Duration = Duration::from_secs(60);
 /// it's already running, or if this desktop has nowhere to show it. With it, it carries on (without
 /// the icon, if need be) until that's done, and stays only where it would have anyway.
 pub fn run(first: Option<Command>) {
+    // macOS's icon needs AppKit's events handled on the main thread: this goes on in a thread of
+    // its own beside them, returning when it has (see `tray_mac::beside_app`).
+    #[cfg(target_os = "macos")]
+    if tray::beside_app(move || run(first)) {
+        return;
+    }
     let wanted = options::RUN_IN_BACKGROUND.read(platform::setting);
     if (first.is_none() && !wanted) || !platform::claim_single_instance("Tray", "") {
         return;
