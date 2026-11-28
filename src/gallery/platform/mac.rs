@@ -495,15 +495,15 @@ pub const HEVC_MISSING: &str = "Recording H.265 isn't available on macOS yet";
 /// What reads the text in screenshots, for Settings.
 pub const TEXT_RECOGNITION: &str = "Vision";
 
-/// Vision's text recognition on an image file, for search, once it's there (see `mac::ocr`).
-/// Until then there's none, so the library doesn't take every screenshot for read and empty.
+/// Vision's text recognition on an image file, for search (see `mac::ocr`): always there, on
+/// every macOS RSnip runs on.
 pub fn ocr() -> Option<super::super::env::Ocr> {
-    crate::mac::ocr::AVAILABLE.then(|| std::sync::Arc::new(|path: &Path| crate::mac::ocr::read_text(path)) as super::super::env::Ocr)
+    Some(std::sync::Arc::new(|path: &Path| crate::mac::ocr::read_text(path)))
 }
 
-/// Vision's text recognition word by word, for copying text out of an image, once it's there.
+/// Vision's text recognition word by word, for copying text out of an image: always there.
 pub fn read_words() -> Option<super::super::env::ReadWords> {
-    crate::mac::ocr::AVAILABLE.then(|| std::sync::Arc::new(crate::mac::ocr::read_words) as super::super::env::ReadWords)
+    Some(std::sync::Arc::new(crate::mac::ocr::read_words))
 }
 
 #[cfg(test)]
