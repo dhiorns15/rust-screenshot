@@ -61,6 +61,8 @@ pub use screenshot::{Capture, Mode as CaptureMode};
 #[cfg(not(windows))]
 pub use platform::runtime_dir;
 #[cfg(target_os = "macos")]
+pub use platform::support_dir;
+#[cfg(target_os = "macos")]
 pub(crate) use platform::Role;
 
 /// `rsnip --pick-area <frame> [purpose]`: prints the area picked on the frame (see `pick_area`).
