@@ -136,7 +136,7 @@ fn shoot(mode: Mode) -> Result<Option<RgbaImage>, String> {
     if mode == Mode::Scroll {
         return scrolled();
     }
-    let Some(screen) = grab()? else { return Ok(None) };
+    let Some(screen) = grab(mode)? else { return Ok(None) };
     let size = (screen.width(), screen.height());
     let last = if mode == Mode::Last { last_area(platform::text_setting(LAST_AREA).as_deref(), size) } else { None };
     let area = match (mode, last) {
@@ -173,12 +173,12 @@ fn scrolled() -> Result<Option<RgbaImage>, String> {
     Err(SCROLL_NOT_YET.into())
 }
 
-/// All of the screen, from the screenshot portal; `None` if it was declined. The portal can refuse
+/// All of the screen (whatever `mode` wants), from the screenshot portal; `None` if it was declined. The portal can refuse
 /// without asking (Ubuntu 24.04's GNOME does, for an app started from its menu, and can take a
 /// minute to), so then it's read from the X server on an X11 desktop, or taken from a screen the
 /// desktop's picker shares, as for recording. Once it has refused it isn't asked again.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn grab() -> Result<Option<RgbaImage>, String> {
+fn grab(_mode: Mode) -> Result<Option<RgbaImage>, String> {
     let x11 = x11();
     let refused = if REFUSED.load(Ordering::Relaxed) {
         "it refused before".to_string()
@@ -201,39 +201,48 @@ fn grab() -> Result<Option<RgbaImage>, String> {
     recorder::snapshot(&cast).map(Some)
 }
 
-/// All of the screen on macOS. P2 takes it with ScreenCaptureKit (see `mac::screen`).
+/// The screen on macOS, through ScreenCaptureKit (see `mac::screen`): every display as one image
+/// for `--full`, otherwise the display under the pointer, which the picker then opens on.
 #[cfg(target_os = "macos")]
-fn grab() -> Result<Option<RgbaImage>, String> {
-    from_screencapture().map(Some)
-}
-
-/// The main screen from macOS's own `screencapture`, which has no portal or X server to ask: it
-/// writes a file, read like the portal's (see `load`).
-#[cfg(target_os = "macos")]
-fn from_screencapture() -> Result<RgbaImage, String> {
-    let file = platform::runtime_dir().join(format!("screen-{}.png", std::process::id()));
-    // Without its camera sound (`-x`), and as a PNG whatever the Mac's own screenshots are.
-    let out = std::process::Command::new("screencapture")
-        .args(["-x", "-t", "png"])
-        .arg(&file)
-        .output()
-        .map_err(|e| format!("Couldn't run screencapture ({e})"))?;
-    if !out.status.success() || !file.exists() {
-        let _ = std::fs::remove_file(&file);
-        return Err(screencapture_failure(String::from_utf8_lossy(&out.stderr).trim()));
+fn grab(mode: Mode) -> Result<Option<RgbaImage>, String> {
+    use crate::mac::screen;
+    if !screen::allowed() {
+        // macOS asks the first time it's requested, and never again: after that its Settings pane
+        // is opened instead.
+        if platform::text_setting(ASKED_TO_RECORD).is_some() {
+            screen::open_settings();
+        } else {
+            platform::set_text_setting(ASKED_TO_RECORD, "1");
+            screen::request();
+        }
+        return Err(screen::refused());
     }
-    load(&file)
+    if mode == Mode::Full {
+        return screen::capture_all().map(Some);
+    }
+    let display = screen::display_under_pointer().ok_or("There's no display to capture: is the screen asleep?")?;
+    let shot = screen::capture(&display)?;
+    if let Ok(mut shot_on) = SHOT_ON.lock() {
+        *shot_on = Some(display);
+    }
+    Ok(Some(shot))
 }
 
-/// Why `screencapture` took nothing, from what it `said`: most often the app RSnip was started
-/// from hasn't been allowed to record the screen.
+/// Set once macOS has been asked to let RSnip record the screen (see `grab`).
 #[cfg(target_os = "macos")]
-fn screencapture_failure(said: &str) -> String {
-    let allow = "Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Screen & System Audio Recording.";
-    if said.is_empty() {
-        format!("macOS didn't take it. {allow}")
-    } else {
-        format!("macOS didn't take it ({said}). {allow}")
+const ASKED_TO_RECORD: &str = "AskedToRecordScreen";
+
+/// The display the last screenshot was of, for the picker to open on (see `pick`).
+#[cfg(target_os = "macos")]
+static SHOT_ON: std::sync::Mutex<Option<crate::mac::screen::Display>> = std::sync::Mutex::new(None);
+
+/// What the file of the screenshot to pick on is called: on macOS it says which display it's of.
+#[cfg(target_os = "macos")]
+fn frame_file() -> String {
+    let stem = format!("area-{}", std::process::id());
+    match SHOT_ON.lock().ok().and_then(|d| *d) {
+        Some(display) => crate::mac::screen::frame_name(&stem, &display),
+        None => format!("{stem}.png"),
     }
 }
 
@@ -301,6 +310,8 @@ pub(super) fn read_x_area(conn: &impl x11rb::connection::Connection, window: u32
 /// The screenshot the portal saved. It's deleted: it was made for RSnip, and where the desktop
 /// puts it can be the folder its own tool saves to, where `bring_in` would take it for a second
 /// screenshot.
+// macOS's screenshots come from ScreenCaptureKit, not a file.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn load(file: &Path) -> Result<RgbaImage, String> {
     let unreadable = |e: &dyn std::fmt::Display| format!("Couldn't read the screenshot: {e}");
     // Read and deleted at once, before `bring_in` (in the library's process too) finds it.
@@ -311,7 +322,10 @@ fn load(file: &Path) -> Result<RgbaImage, String> {
 
 /// Shows `screen` to pick an area on; `None` if that was cancelled.
 fn pick(screen: &RgbaImage, purpose: Purpose) -> Result<Option<Area>, String> {
+    #[cfg(not(target_os = "macos"))]
     let file = platform::runtime_dir().join(format!("area-{}.png", std::process::id()));
+    #[cfg(target_os = "macos")]
+    let file = platform::runtime_dir().join(frame_file());
     write_png(screen, &file)?;
     let area = pick_area(&file, purpose);
     let _ = std::fs::remove_file(&file);
@@ -474,22 +488,21 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn says_how_to_allow_screen_recording_when_macos_takes_nothing() {
-        let quiet = screencapture_failure("");
-        assert!(quiet.starts_with("macOS didn't take it. Allow RSnip"), "{quiet}");
-        let said = screencapture_failure("could not create image from display");
-        assert!(said.starts_with("macOS didn't take it (could not create image from display). Allow RSnip"), "{said}");
+    fn says_how_to_allow_screen_recording_when_macos_refuses() {
+        let said = crate::mac::screen::refused();
+        assert!(said.contains("Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Screen & System Audio Recording."), "{said}");
     }
 
-    /// Needs a screen, and leave to record it.
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "takes a real screenshot"]
-    fn takes_the_screen_with_screencapture() {
-        let screen = from_screencapture().unwrap();
-        assert!(screen.width() > 0 && screen.height() > 0);
-        let left = platform::runtime_dir().join(format!("screen-{}.png", std::process::id()));
-        assert!(!left.exists(), "the file is deleted once read");
+    fn names_the_frame_for_the_display_it_is_of() {
+        let pid = std::process::id();
+        *SHOT_ON.lock().unwrap() = None;
+        assert_eq!(frame_file(), format!("area-{pid}.png"));
+        let display = crate::mac::screen::Display { id: 42, frame: crate::mac::screen::Frame { x: 0.0, y: 0.0, width: 1204.0, height: 753.0 }, scale: 2.0, pixels: (2408, 1506) };
+        *SHOT_ON.lock().unwrap() = Some(display);
+        assert_eq!(frame_file(), format!("area-{pid}-display-42.png"));
+        *SHOT_ON.lock().unwrap() = None;
     }
 
     #[test]
