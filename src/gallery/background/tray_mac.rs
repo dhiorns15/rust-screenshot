@@ -4,17 +4,20 @@
 //!
 //! AppKit runs on the main thread, so `background::run` goes on on a thread of its own beside it
 //! (see `beside_app`): this is that thread's handle on the icon, and the icon's menu sends its
-//! commands to the loop on `tx`.
+//! commands to the loop on `tx`. The icon holds RSnip's keyboard shortcuts too (see
+//! `mac::hotkeys`): they work while it's in the menu bar, and send their commands the same way.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use super::super::platform;
 use super::super::screenshot::{self, Capture};
 use super::Command;
+use crate::mac::hotkeys::{self, Hotkeys};
 use crate::mac::tray::{self as menu_bar, Click, Entry};
+use crate::shortcuts::{self, mac::Relay, Action};
 
 /// What to say after why there's no icon: there's always a menu bar, but only for a program started
 /// in the session someone's signed in to on the Mac.
@@ -30,21 +33,46 @@ pub(super) fn beside_app(work: impl FnOnce() + Send + 'static) -> bool {
     menu_bar::beside_app(work)
 }
 
-/// Puts the icon in the menu bar (see `background::run`): its menu sends commands on `tx`, and
-/// `shown` says it's there. There's always a menu bar to put it in while there's a window server.
+/// Puts the icon in the menu bar (see `background::run`): its menu and RSnip's shortcuts send
+/// commands on `tx`, and `shown` says it's there. There's always a menu bar to put it in while
+/// there's a window server.
 pub(super) fn spawn(tx: Sender<Command>, shown: Arc<AtomicBool>, scroll: bool) -> Result<Handle, String> {
     shown.store(false, Ordering::Relaxed);
     let (answer, answered) = channel();
+    let menu_tx = tx.clone();
     menu_bar::on_main(move |mtm| {
-        let _ = answer.send(menu_bar::show(mtm, Box::new(Icon { tx, scroll })));
+        let _ = answer.send(menu_bar::show(mtm, Box::new(Icon { tx: menu_tx, scroll })));
     })?;
     answered.recv_timeout(ANSWER).map_err(|_| "the menu bar didn't take it in".to_owned())??;
     shown.store(true, Ordering::Relaxed);
-    Ok(Handle)
+    let relay = Relay::new(platform::runtime_dir());
+    let read = || shortcuts::mac::load(platform::settings_now());
+    let hotkeys = hotkeys::start(read, screenshot::scrolls(), move |action, key| {
+        // Settings is waiting for a new shortcut, and this is the one pressed for it.
+        if !relay.hand_over(key, SystemTime::now()) {
+            let _ = tx.send(command(action));
+        }
+    });
+    Ok(Handle { hotkeys })
 }
 
-/// The icon, while it's in the menu bar.
-pub(super) struct Handle;
+/// What a shortcut for `action` asks the loop for. Recording again stops it (see `background::run`).
+fn command(action: Action) -> Command {
+    let capture = |mode| Command::Capture(Capture { mode, delay: 0 });
+    match action {
+        Action::Region => capture(screenshot::Mode::Region),
+        Action::Full => capture(screenshot::Mode::Full),
+        Action::Last => capture(screenshot::Mode::Last),
+        Action::Scroll => capture(screenshot::Mode::Scroll),
+        Action::Text => capture(screenshot::Mode::Text),
+        Action::Record => Command::RecordArea,
+    }
+}
+
+/// The icon, while it's in the menu bar, and the shortcuts it holds.
+pub(super) struct Handle {
+    hotkeys: Hotkeys,
+}
 
 impl Handle {
     /// Nothing takes the icon out of the menu bar but RSnip, so it's never closed for it.
@@ -57,8 +85,10 @@ impl Handle {
         let _ = menu_bar::on_main(move |mtm| menu_bar::set_recording(mtm, recording));
     }
 
-    /// Takes the icon away, waiting until it's gone (or the menu bar doesn't answer).
+    /// Takes the icon and its shortcuts away, waiting until they're gone (or the menu bar doesn't
+    /// answer).
     pub(super) fn shutdown(self) {
+        self.hotkeys.stop();
         let (done, gone) = channel();
         if menu_bar::on_main(move |mtm| {
             menu_bar::remove(mtm);
@@ -223,6 +253,17 @@ mod tests {
         assert!(rx.try_recv().is_err(), "and nothing's sent");
         assert!(!icon.clicked(Click::Plain, true, (100, 24)));
         assert_eq!(rx.try_recv(), Ok(Command::StopRecording));
+    }
+
+    #[test]
+    fn shortcuts_ask_for_their_capture_or_a_recording() {
+        let capture = |mode| Command::Capture(Capture { mode, delay: 0 });
+        assert_eq!(command(Action::Region), capture(screenshot::Mode::Region));
+        assert_eq!(command(Action::Full), capture(screenshot::Mode::Full));
+        assert_eq!(command(Action::Last), capture(screenshot::Mode::Last));
+        assert_eq!(command(Action::Scroll), SCROLL);
+        assert_eq!(command(Action::Text), capture(screenshot::Mode::Text));
+        assert_eq!(command(Action::Record), Command::RecordArea, "an area, as on Windows; or stopping, while recording");
     }
 
     #[test]

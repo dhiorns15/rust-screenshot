@@ -2,10 +2,12 @@
 //!
 //! A shortcut is a key and modifiers packed into a number as `hook::Hotkey::pack` does (virtual key
 //! in the low 16 bits, Ctrl/Shift/Alt/Win as bits 16–19), and 0 means none. Each is stored as its
-//! own setting, e.g. `ShortcutRegion`.
+//! own setting, e.g. `ShortcutRegion`. macOS stores its own the same way (see `mac`).
 
-// Only the Windows app has global shortcuts.
+// Only the Windows app and macOS's menu-bar icon have global shortcuts.
 #![cfg_attr(not(windows), allow(dead_code))]
+
+pub mod mac;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -68,14 +70,19 @@ pub fn defaults() -> Table {
 /// The stored shortcuts. Before any were stored, the old single hotkey (if set) is the region
 /// capture's, and otherwise the defaults apply.
 pub fn load(get: impl Fn(&str) -> Option<u32>) -> Table {
-    let stored = Action::ALL.map(|a| get(a.setting()));
-    if stored.iter().any(Option::is_some) {
-        return stored.map(|v| v.map_or(0, valid));
+    if let Some(stored) = stored(&get) {
+        return stored;
     }
     match get(LEGACY_SETTING).map(valid) {
         Some(key) if key != 0 => [key, 0, 0, 0, 0, 0],
         _ => defaults(),
     }
+}
+
+/// The shortcuts, once any have been stored (they all are then, so a default doesn't come back).
+fn stored(get: &impl Fn(&str) -> Option<u32>) -> Option<Table> {
+    let stored = Action::ALL.map(|a| get(a.setting()));
+    stored.iter().any(Option::is_some).then(|| stored.map(|v| v.map_or(0, valid)))
 }
 
 /// A stored value as a shortcut: junk (no key, stray bits) means none.

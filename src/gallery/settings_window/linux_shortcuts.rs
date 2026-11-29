@@ -54,7 +54,7 @@ fn title(action: Action) -> String {
 }
 
 /// The fixed-width first column of a row, so what follows lines up.
-fn first_column(ui: &mut Ui, text: &str) {
+pub(super) fn first_column(ui: &mut Ui, text: &str) {
     ui.allocate_ui_with_layout(Vec2::new(190.0, 26.0), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_width(190.0);
         ui.label(text);

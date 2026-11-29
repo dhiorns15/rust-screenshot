@@ -36,6 +36,11 @@ pub struct Env {
     pub check_updates: bool,
     /// This system has the tray app, with its capture, shortcut and startup options (Windows).
     pub tray_app: bool,
+    /// Shortcuts are recorded in Settings for the menu-bar icon, which holds them (macOS).
+    pub mac_shortcuts: bool,
+    /// Where Settings and the menu-bar icon pass a key that's already a shortcut while a new one is
+    /// recorded (macOS: see `shortcuts::mac::Relay`).
+    pub key_relay_dir: PathBuf,
     /// Scrolling captures can be taken: on Windows, and on Linux on an X11 desktop.
     pub scroll_capture: bool,
     /// This build's version (a fixed one in the sandbox, so snapshots survive version bumps).
@@ -233,6 +238,8 @@ impl Env {
             request_file: request_file(),
             check_updates: cfg!(not(windows)) && crate::options::CHECK_UPDATES.read(platform::setting),
             tray_app: cfg!(windows),
+            mac_shortcuts: cfg!(target_os = "macos"),
+            key_relay_dir: key_relay_dir(),
             scroll_capture: scrolls(),
             version: Version::current(),
             play_sound: true,
@@ -262,9 +269,11 @@ impl Env {
             crash_dir: dir.join("crashes"),
             history_file: dir.join("push-history.jsonl"),
             settings_request_file: dir.join("settings-request.txt"),
+            key_relay_dir: dir.clone(),
             dir,
             check_updates: false,
             tray_app: cfg!(windows),
+            mac_shortcuts: false,
             scroll_capture: cfg!(windows),
             version: Version::new(1, 2, 3),
             play_sound: false,
@@ -1160,6 +1169,15 @@ pub fn request_file() -> PathBuf {
     return platform::runtime_dir().join("gallery-request.txt");
     #[cfg(windows)]
     return std::env::temp_dir().join("rsnip-gallery-request.txt");
+}
+
+/// RSnip's runtime folder, where Settings → Shortcuts and the menu-bar icon pass keys on macOS;
+/// nowhere elsewhere.
+fn key_relay_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    return platform::runtime_dir();
+    #[cfg(not(target_os = "macos"))]
+    return PathBuf::new();
 }
 
 /// Whether a window can be scrolled and captured here: on Windows, macOS, and an X11 desktop (on
