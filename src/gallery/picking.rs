@@ -4,8 +4,10 @@
 //! display it was picked on. The picker does these things on macOS, given the windows that were on
 //! the screen when it was frozen; Windows' own overlay (`overlay.rs`) is the model they follow.
 
-// Only the picker (Linux and macOS) uses these; Windows builds them for their tests.
-#![cfg_attr(windows, allow(dead_code))]
+// The picker (Linux and macOS) reads the windows and gives the answer; only macOS's captures,
+// which freeze every display, hand it windows and read a numbered answer. Windows builds it all
+// for the tests.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use eframe::egui::{Pos2, Rect, Vec2};
 

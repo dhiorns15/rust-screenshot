@@ -102,6 +102,7 @@ impl Request {
     }
 
     /// What to give `rsnip --pick-area` to ask this (what `parse` reads).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Linux's captures give one frame by hand.
     pub fn arguments(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = Vec::new();
         let mut frames = self.frames.iter();
