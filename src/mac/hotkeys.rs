@@ -51,7 +51,7 @@ pub fn start(read: impl Fn() -> Table + Send + 'static, scroll: bool, pressed: i
                     checked = Some(Instant::now());
                     let wanted = wanted(&read(), scroll);
                     if held.as_ref() != Some(&wanted) {
-                        // A key set twice (by hand) is the first action's, as macOS refuses it the second time.
+                        // A key set twice (by hand) is the first action's, as it's held only once (see `hold`).
                         by_id = wanted.iter().rev().filter_map(|&(action, key)| Some((hotkey(key)?.id(), (action, key)))).collect();
                         let to_hold = wanted.clone();
                         if tray::on_main(move |mtm| relay().set_refused(&hold(mtm, &to_hold))).is_err() {
