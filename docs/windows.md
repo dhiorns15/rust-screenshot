@@ -9,4 +9,4 @@ From the [Releases page](https://github.com/dhiorns15/rust-screenshot/releases/l
   settings are kept.
 - **`rsnip.exe`** on its own: a single self-contained exe; put it anywhere and run it.
 
-On Linux, see [RSnip on Linux](linux.md).
+On Linux, see [RSnip on Linux](linux.md); on macOS, [RSnip on macOS](macos.md).

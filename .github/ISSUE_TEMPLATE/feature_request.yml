@@ -25,6 +25,7 @@ body:
       options:
         - Windows
         - Linux
+        - macOS
   - type: textarea
     id: else
     attributes:

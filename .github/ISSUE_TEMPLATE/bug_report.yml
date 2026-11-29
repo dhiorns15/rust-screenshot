@@ -37,7 +37,7 @@ body:
         - Library and search
         - Push to other places (SFTP, S3, SMB, Slack, Immich, a custom uploader...)
         - Settings or shortcuts
-        - Tray app or background icon
+        - Tray app, background icon or menu-bar icon
         - Updates or installing
         - Something else
     validations:
@@ -52,7 +52,7 @@ body:
     attributes:
       label: System info
       description: >-
-        Paste from Settings → System info → Copy (or Report a problem, which copies it for you). If RSnip won't open, paste what `rsnip --system-info` prints (on Windows, in PowerShell: `& "$env:LOCALAPPDATA\Programs\RSnip\rsnip.exe" --system-info`), or give your RSnip version, OS and desktop (e.g. Ubuntu 24.04, GNOME, Wayland).
+        Paste from Settings → System info → Copy (or Report a problem, which copies it for you). If RSnip won't open, paste what `rsnip --system-info` prints (on Windows, in PowerShell: `& "$env:LOCALAPPDATA\Programs\RSnip\rsnip.exe" --system-info`; on macOS, in Terminal: `/Applications/RSnip.app/Contents/MacOS/rsnip --system-info`), or give your RSnip version, OS and desktop (e.g. Ubuntu 24.04, GNOME, Wayland; or macOS 15.1 on an M2).
       render: text
     validations:
       required: true

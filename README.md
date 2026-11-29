@@ -2,10 +2,10 @@
 
 [![CI](https://github.com/dhiorns15/rust-screenshot/actions/workflows/ci.yml/badge.svg)](https://github.com/dhiorns15/rust-screenshot/actions/workflows/ci.yml)
 
-A small, open-source, Snagit-style screenshot tool for Windows and Linux, written in Rust. On
-Windows it does everything below; on Linux it takes screenshots and recordings too, from the
-command line or a desktop shortcut, with a few things Windows-only (see
-[RSnip on Linux](docs/linux.md)).
+A small, open-source, Snagit-style screenshot tool for Windows, Linux and macOS, written in Rust.
+On Windows it does everything below; on Linux and macOS it takes screenshots and recordings too,
+from the command line, a shortcut or its icon, with a few things Windows-only (see
+[RSnip on Linux](docs/linux.md) and [RSnip on macOS](docs/macos.md)).
 
 ![RSnip's editor with a marked-up screenshot, and the library of screenshots beside it](docs/images/rsnip.png)
 
@@ -39,9 +39,10 @@ command line or a desktop shortcut, with a few things Windows-only (see
   (ShareX `.sxcu` uploaders too), shrinking screenshots to a width you choose on the way. [More](docs/destinations.md)
 - **Updates** itself when you want it to: it says when a new version is out, and an installed copy
   can download, check and install it. [Settings](docs/settings.md)
-- **Windows and Linux**: Windows has everything; Linux has the library and editor, screenshots and
-  recording, and scrolling capture on X11. Pinning and dragging files out are Windows-only.
-  [RSnip on Linux](docs/linux.md)
+- **Windows, Linux and macOS**: Windows has everything; Linux has the library and editor,
+  screenshots and recording, and scrolling capture on X11; macOS has the same, scrolling capture
+  included, from an icon in the menu bar. Pinning, dragging files out and pausing a recording are
+  Windows-only. [RSnip on Linux](docs/linux.md), [RSnip on macOS](docs/macos.md)
 
 ## Download
 
@@ -51,6 +52,8 @@ Get the [latest release](https://github.com/dhiorns15/rust-screenshot/releases/l
   `rsnip.exe` on its own (also in a zip). See [Installing on Windows](docs/windows.md).
 - **Linux** (x86-64): a `.deb`, an `.rpm` or `rsnip-vX.Y.Z-linux-x64.tar.gz`. See
   [Installing on Linux](docs/linux.md#installing-on-linux).
+- **macOS** (14 or later, Apple Silicon): `rsnip-vX.Y.Z-macos-arm64.dmg`. See
+  [Installing on macOS](docs/macos.md#installing-on-macos).
 
 ## Documentation
 
@@ -62,6 +65,7 @@ Get the [latest release](https://github.com/dhiorns15/rust-screenshot/releases/l
 - [Settings](docs/settings.md): each section of the Settings window, and crash reports
 - [Command line](docs/command-line.md): the `rsnip` options
 - [RSnip on Linux](docs/linux.md): what works, installing, screenshots and recording
+- [RSnip on macOS](docs/macos.md): what works, installing, permissions, screenshots and recording
 - [Troubleshooting](docs/troubleshooting.md)
 - [Building](docs/building.md): from source, the tests and releases
 

@@ -15,7 +15,7 @@ Run `rsnip.exe`. It sits in the notification area.
 | Fine-tune | A magnifier next to the cursor shows the pixels under it with their position and colour (M hides or shows it; Settings → Capture sets whether it starts shown). Arrow keys move the mouse 1 px, Shift+arrows 10 px, including while dragging. C copies the colour under the cursor as #RRGGBB |
 | Cancel | Esc or right-click |
 | Same area again | Tray menu → *Capture last region*, or R in the selection overlay, captures exactly the area you captured last time |
-| Scrolling capture | Tray menu → *Scrolling capture*, then click a window (or drag over the part that scrolls). RSnip scrolls it to the end and stitches one tall image; sticky headers and footers appear once. Esc stops early. On Linux it works on an X11 desktop: *Scrolling capture…* in the icon's menu, *Scrolling* in the capture panel, or `rsnip --scroll`, then drag over the part that scrolls (see [RSnip on Linux](linux.md#scrolling-capture)) |
+| Scrolling capture | Tray menu → *Scrolling capture*, then click a window (or drag over the part that scrolls). RSnip scrolls it to the end and stitches one tall image; sticky headers and footers appear once. Esc stops early. On Linux it works on an X11 desktop: *Scrolling capture…* in the icon's menu, *Scrolling* in the capture panel, or `rsnip --scroll`, then drag over the part that scrolls (see [RSnip on Linux](linux.md#scrolling-capture)). On macOS the same, on the display under the mouse pointer (see [RSnip on macOS](macos.md#scrolling-capture)) |
 | Record video | Tray menu → *Record screen area*, pick an area, and it records to MP4 (or GIF, chosen in Settings), mouse pointer included. MP4s are H.264 or H.265 at 15, 24, 30 or 60 frames a second (Settings → Recording; H.265 needs an encoder, which most graphics drivers include). A red frame marks the area and a bar under it shows the time, with *Pause* and *Stop*. *Pause* (or *Pause recording* in the tray menu) leaves everything until you click *Resume* out of the video and its sound, and the time counts only what's recorded; pausing is on Windows only. Click *Stop* or press a capture shortcut to finish. The video is saved to RSnip's folder and copied as a file, ready to paste |
 | Delayed capture | Tray menu → *Delayed capture* → 3, 5 or 10 seconds, to open a menu or tooltip first. The countdown shows in the tray tooltip |
 | Capture panel | Left-click the tray icon (or tray menu → *Capture panel…*) to open a panel by it: **Image** and **Video** tabs down the left, what to capture or record and the options for it beside them, and a round red button (*Capture*, or *Record*) with the action's shortcut under it. Image: *Selection* is Region, Full screen, Last area, Scrolling or Text (copy the text in an area), and the switches are Open in editor, Save to folder, Magnifier and Hide RSnip while capturing. Video: *Selection* is Area, the format (MP4 or GIF), frame rate, computer sound, microphone and camera. The switches are the same settings as in Settings and change at once; the tab and the selections are remembered. Enter does the same as the button, and the panel closes first so it is not in the picture. *Open library & editor* opens the library, and the gear opens Settings (on Recording, from the Video tab). Drag it by any empty part to move it: it opens where you left it from then on. Esc, its ×, or clicking elsewhere closes it; with the pin (*Keep open*) on, clicking elsewhere leaves it open, and it steps aside while you capture or record and comes back after |
@@ -41,10 +41,13 @@ are listed again each time you open one of the lists, so one plugged in meanwhil
 On Windows the sound is AAC, 48 kHz stereo. Quiet stretches are recorded as silence, so the sound
 stays in step with the picture however long nothing plays. On Linux it's AAC in MP4s and Opus in
 WebMs, and comes from the desktop's sound server: see [Sound](linux.md#sound) in RSnip on Linux.
+On macOS it's AAC, and what the Mac plays is recorded without a choice of output: see
+[Sound](macos.md#sound) in RSnip on macOS.
 
 If the microphone can't be used, RSnip records without it and says so when the recording is
 saved. The usual reason is Windows' own privacy setting: under *Settings → Privacy & security →
-Microphone*, turn on *Let desktop apps access your microphone*.
+Microphone*, turn on *Let desktop apps access your microphone*. On macOS, allow RSnip under *System
+Settings → Privacy & Security → Microphone* (see [Permissions](macos.md#permissions)).
 
 ## Camera in recordings
 
@@ -75,7 +78,8 @@ your face. The computer's sound isn't held back: it goes with what's on the scre
 If the camera can't be used (another app has it, or it's unplugged), the recording goes on without
 it and the "Recording saved" notification says why. On Windows the usual reason is the privacy
 setting: under *Settings → Privacy & security → Camera*, turn on *Let desktop apps access your
-camera*. On Linux, see [Camera](linux.md#camera) in RSnip on Linux.
+camera*. On Linux, see [Camera](linux.md#camera) in RSnip on Linux; on macOS, allow RSnip under
+*System Settings → Privacy & Security → Camera* (see [Permissions](macos.md#permissions)).
 
 ## Shortcuts
 
@@ -84,4 +88,6 @@ and Shift+PrtScn to record. By default PrtScn captures a region and the other ac
 shortcut. While recording, any capture shortcut stops it.
 
 Which keys do what is set in *Settings → Shortcuts* (see [Settings](settings.md)). Recordings play in the library and can be trimmed there, or saved as a GIF (an MP4) or an MP4 (a GIF): see [Recordings](editor.md#recordings). On Linux, see [RSnip on Linux](linux.md) for taking screenshots and recording, and
-[its keyboard shortcuts](linux.md#keyboard-shortcuts), which GNOME runs.
+[its keyboard shortcuts](linux.md#keyboard-shortcuts), which GNOME runs. On macOS, see
+[RSnip on macOS](macos.md) and [its keyboard shortcuts](macos.md#keyboard-shortcuts), which the
+menu-bar icon holds (Shift-Command-2 for a region, to begin with).
