@@ -9,6 +9,10 @@
 //! none. The ticks, the frames' times and the sound's are all on the host clock, which
 //! ScreenCaptureKit stamps everything with, counted from the moment the recording starts.
 //!
+//! An MP4 can be paused (see `PauseSwitch`): the clock stops at a tick and carries on from it once
+//! the recording does, counting from as much later as it was paused, and the sound from the pause
+//! is left out, so the file plays straight through.
+//!
 //! Frames reach the recorder on a dispatch queue of its own: the latest few wait in a queue for
 //! their tick (ScreenCaptureKit has a small pool of them, so no more are held), and sound waits in
 //! a channel for the mixer. The stream itself, and what it says when it stops, are waited for on
@@ -16,11 +20,12 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -217,6 +222,12 @@ impl Steady {
         }
         last.max(i)
     }
+
+    /// The first tick shown at or after `at`.
+    fn at_or_after(&self, at: i64) -> u64 {
+        // A tick's time is rounded down, so this is the first whose exact time isn't before `at`.
+        (at.max(0) as u128 * self.fps as u128).div_ceil(1_000_000_000) as u64
+    }
 }
 
 /// The frames that have come and wait for their tick, each with when it was shown, oldest first.
@@ -249,6 +260,108 @@ impl<T> Frames<T> {
 
     fn is_empty(&self) -> bool {
         self.queue.is_empty()
+    }
+}
+
+/// Pauses a recording and carries on with it, and says whether it's paused: shared by the
+/// recording and its writer (see `run`), and kept by the menu-bar icon while the recording lasts
+/// (see `Recording::pause_switch`).
+#[derive(Debug, Default)]
+pub struct PauseSwitch {
+    asked: Mutex<Asked>,
+}
+
+/// What a recording was last asked: to be paused or not, and when (on the host clock, in
+/// nanoseconds).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Asked {
+    paused: bool,
+    at: i64,
+}
+
+impl PauseSwitch {
+    /// Pauses it from now, or carries on with it from now. Pausing what's paused, or carrying on
+    /// with what isn't, changes nothing.
+    pub fn set_paused(&self, paused: bool) {
+        self.set_paused_at(paused, audio::host_now);
+    }
+
+    /// `set_paused`, from the time `now` gives, which is read while nothing else can read the
+    /// switch (see `read`).
+    fn set_paused_at(&self, paused: bool, now: impl FnOnce() -> i64) {
+        let mut asked = self.asked.lock().unwrap();
+        if asked.paused != paused {
+            *asked = Asked { paused, at: now() };
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.read().0.paused
+    }
+
+    /// What it was last asked, and the time it was read at (on the host clock): it was asked
+    /// nothing else before then, so whether the recording was paused is settled up to then.
+    fn read(&self) -> (Asked, i64) {
+        let asked = self.asked.lock().unwrap();
+        (*asked, audio::host_now())
+    }
+}
+
+/// The stretches the recorder left out while the recording was paused, on the host clock, so the
+/// picture and the sound both close up around them.
+#[derive(Debug, Default)]
+struct Pauses {
+    /// Finished pauses, from when each began to when it ended, in order.
+    done: Vec<(i64, i64)>,
+    /// When the pause under way began.
+    since: Option<i64>,
+}
+
+impl Pauses {
+    /// Pauses at `at`, unless it's paused already.
+    fn pause(&mut self, at: i64) {
+        self.since = self.since.or(Some(at));
+    }
+
+    /// Carries on at `at`, if it's paused.
+    fn resume(&mut self, at: i64) {
+        if let Some(since) = self.since.take() {
+            self.done.push((since, at.max(since)));
+        }
+    }
+
+    /// How long the finished pauses lasted in all: how much later than the recording's start the
+    /// steady clock counts from, so its ticks carry on from where they stopped.
+    fn removed(&self) -> i64 {
+        self.done.iter().map(|&(from, to)| to - from).sum()
+    }
+
+    /// The parts of `count` frames of sound beginning at `at` (on the host clock) from outside the
+    /// pauses, each as the frame it begins at on the recording's timeline (which starts at `zero`,
+    /// and has the pauses taken out) and which of the piece's frames it is. The pause under way
+    /// lasts until further notice. Each is cut at the frame nearest a pause's start and end, so
+    /// the sound from before a pause and after it follow on from each other.
+    fn keep(&self, zero: i64, at: i64, count: usize) -> Vec<(i64, Range<usize>)> {
+        let frame = |t: i64| audio::frames(t - zero);
+        let (start, end) = (frame(at), frame(at) + count as i64);
+        let pauses = self.done.iter().map(|&(from, to)| (frame(from), frame(to))).chain(self.since.map(|since| (frame(since), i64::MAX)));
+        let part = |from: i64, to: i64, removed: i64| (from - removed, (from - start) as usize..(to - start) as usize);
+        let mut keep = Vec::new();
+        let (mut at, mut removed) = (start, 0i64);
+        for (from, to) in pauses {
+            if at >= end {
+                break;
+            }
+            if from > at {
+                keep.push(part(at, from.min(end), removed));
+            }
+            at = at.max(to);
+            removed = removed.saturating_add(to - from);
+        }
+        if at < end {
+            keep.push(part(at, end, removed));
+        }
+        keep
     }
 }
 
@@ -629,49 +742,101 @@ struct Written {
     /// Ticks with a new frame, rather than the last one again.
     #[cfg_attr(not(test), allow(dead_code))]
     changed: u64,
+    /// How long the recording was paused for and left out, but for a pause still under way when it
+    /// was stopped.
+    #[cfg_attr(not(test), allow(dead_code))]
+    paused: Duration,
     notes: Vec<String>,
 }
 
 /// The recorder: from `zero` (on the host clock) until the feed says stop, gives `out` a frame each
 /// tick at `fps`, and the sound from `sound` mixed. Then the sound to the end of the last frame,
 /// and the file's finished.
-fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, zero: i64) -> Result<Written, String> {
+///
+/// While `pause` says so, it gives `out` nothing: the clock stops at the first tick at or after
+/// when it was paused, and carries on from that tick once it isn't, counting from as much later
+/// as it was paused (see `Pauses::removed`). The sound from the pause is left out, whenever it
+/// comes, and the sound from either side of it is put together (see `Pauses::keep`). To know
+/// which sound is from a pause, a pause is put down as soon as it's asked for, at the tick it'll
+/// begin at, and sound goes into the mix only once the switch has been read since it ended (see
+/// `settled`). Stopped while it's paused, the file ends where it was paused.
+fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, zero: i64, pause: Arc<PauseSwitch>) -> Result<Written, String> {
     let steady = Steady::new(fps);
     let mut mixer = Mixer::new(2);
     let mut sound = sound;
     let mut notes = Vec::new();
     let (mut i, mut skipped, mut changed) = (0u64, 0u64, 0u64);
-    let since = |at: i64| at - zero;
+    let mut pauses = Pauses::default();
+    // The tick the pause under way begins at, from when it's asked for (it may be still to come).
+    let mut paused_from: Option<u64> = None;
+    // Sound that's come, but not yet been put in the mix, as it isn't settled whether it's from a
+    // pause until the switch has been read since it ended (see `settled`).
+    let mut waiting = Vec::new();
     // The sound is the thing that can go wrong without spoiling the picture: it goes on without.
     let lost = |e: String| format!("{}. The rest of the recording has no sound.", e.trim_end_matches('.'));
     loop {
-        // At least one frame, so even a recording stopped at once is a file.
-        if i > 0 && steady.tick(i) >= since(feed.stop_at.load(Ordering::Relaxed)) {
+        // What the steady clock counts from, on the host clock.
+        let start = zero + pauses.removed();
+        let paused = paused_from.is_some_and(|from| i >= from);
+        let stop_at = feed.stop_at.load(Ordering::Relaxed);
+        // At least one frame, so even a recording stopped at once is a file. One stopped while it's
+        // paused ends where it was paused.
+        if i > 0 && (steady.tick(i) >= stop_at - start || (paused && stop_at < i64::MAX)) {
             break;
         }
-        let now = since(audio::host_now());
+        let (asked, read) = pause.read();
+        match paused_from {
+            // Paused from the first tick at or after it was asked to be, and never before the first
+            // frame. That's known from now, so the sound from then on is left out as it comes.
+            None if asked.paused => {
+                let from = steady.at_or_after(asked.at - start).max(i).max(1);
+                paused_from = Some(from);
+                pauses.pause(start + steady.tick(from));
+            }
+            // Carries on: the clock counts from as much later as it was paused.
+            Some(_) if !asked.paused => {
+                pauses.resume(asked.at);
+                paused_from = None;
+                continue;
+            }
+            _ => {}
+        }
+        if paused {
+            // The sound still comes: what's from before the pause is mixed as it settles, the
+            // recording's time standing at the tick it stopped at.
+            if let Some(pieces) = &sound {
+                let ready = settled(pieces, &mut waiting, read);
+                if let Err(e) = mix(&mut out, &mut mixer, ready, &pauses, zero, steady.tick(i)) {
+                    notes.push(lost(e));
+                    sound = None;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let now = audio::host_now() - start;
         let due = steady.due(i);
         if now < due {
             // Not long at a time, so being stopped is seen soon.
             std::thread::sleep(Duration::from_nanos((due - now).min(20_000_000) as u64));
             continue;
         }
-        let next = steady.next(i, now);
+        // Skipping ahead stops where a pause begins.
+        let next = steady.next(i, now).min(paused_from.unwrap_or(u64::MAX));
         skipped += next - i;
         i = next;
+        if paused_from == Some(i) {
+            continue;
+        }
         if let Some(pieces) = &sound {
-            for piece in pieces.try_iter() {
-                mixer.push(piece.lane, audio::frames(since(piece.at)), &piece.samples);
-            }
-            if let Some((start, pcm)) = mixer.take(audio::frames(now)) {
-                if let Err(e) = out.audio(&pcm, sound_time(start)) {
-                    notes.push(lost(e));
-                    sound = None;
-                }
+            let ready = settled(pieces, &mut waiting, read);
+            if let Err(e) = mix(&mut out, &mut mixer, ready, &pauses, zero, now) {
+                notes.push(lost(e));
+                sound = None;
             }
         }
         let at = Duration::from_nanos(steady.tick(i) as u64);
-        let frame = feed.frames.lock().unwrap().take(zero + steady.tick(i));
+        let frame = feed.frames.lock().unwrap().take(start + steady.tick(i));
         match frame {
             Some(frame) => {
                 out.frame(&frame.0, at)?;
@@ -685,9 +850,13 @@ fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, 
     // sources still send until they're stopped.
     let end = steady.tick(i);
     if let Some(pieces) = sound {
+        // The switch isn't read again: whether it was paused is as it's known now.
+        for piece in waiting {
+            hear(&mut mixer, &pauses, zero, &piece);
+        }
         let until = Instant::now() + LAST_SOUND;
         while let Ok(piece) = pieces.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            mixer.push(piece.lane, audio::frames(since(piece.at)), &piece.samples);
+            hear(&mut mixer, &pauses, zero, &piece);
         }
         if let Some((start, pcm)) = mixer.finish(audio::frames(end)) {
             if let Err(e) = out.audio(&pcm, sound_time(start)) {
@@ -700,7 +869,39 @@ fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, 
     }
     let dropped = out.dropped() + skipped;
     out.finish()?;
-    Ok(Written { frames: i, dropped, changed, notes })
+    Ok(Written { frames: i, dropped, changed, paused: Duration::from_nanos(pauses.removed() as u64), notes })
+}
+
+/// The sound that's come on `pieces` or was `waiting`, and ended by `read`, when the pause switch
+/// was read: whether any of it is from a pause is settled. The rest waits for the switch to be read
+/// again (a few milliseconds, which the mixer allows for: see `audio::SLACK`).
+fn settled(pieces: &Receiver<Piece>, waiting: &mut Vec<Piece>, read: i64) -> Vec<Piece> {
+    waiting.extend(pieces.try_iter());
+    let lasts = |p: &Piece| (p.samples.len() / encode::AUDIO_CHANNELS as usize) as i64 * 1_000_000_000 / encode::AUDIO_RATE as i64;
+    let (ready, later) = std::mem::take(waiting).into_iter().partition(|p| p.at + lasts(p) <= read);
+    *waiting = later;
+    ready
+}
+
+/// Puts `ready` into the mix, and gives `out` what's settled by `now` (on the recording's timeline,
+/// in nanoseconds).
+fn mix(out: &mut Out, mixer: &mut Mixer, ready: Vec<Piece>, pauses: &Pauses, zero: i64, now: i64) -> Result<(), String> {
+    for piece in ready {
+        hear(mixer, pauses, zero, &piece);
+    }
+    match mixer.take(audio::frames(now)) {
+        Some((start, pcm)) => out.audio(&pcm, sound_time(start)),
+        None => Ok(()),
+    }
+}
+
+/// Puts `piece` into the mix where it goes on the recording's timeline, less any of it from while
+/// the recording was paused.
+fn hear(mixer: &mut Mixer, pauses: &Pauses, zero: i64, piece: &Piece) {
+    let channels = encode::AUDIO_CHANNELS as usize;
+    for (at, part) in pauses.keep(zero, piece.at, piece.samples.len() / channels) {
+        mixer.push(piece.lane, at, &piece.samples[part.start * channels..part.end * channels]);
+    }
 }
 
 /// When frame `frame` of the sound begins.
@@ -722,6 +923,8 @@ pub struct Recording {
     notes: Vec<String>,
     /// The camera's bubble, if it's shown (see `with_camera`).
     camera: Option<Bubble>,
+    /// What pauses it; None for a GIF, which can't be paused (see `pause_switch`).
+    pause: Option<Arc<PauseSwitch>>,
 }
 
 /// Starts recording `area` (in its pixels; all of it if None) of `source`, which is `frame` pixels
@@ -784,11 +987,13 @@ pub fn start(source: &Source, frame: (u32, u32), area: Option<Area>, format: For
     };
     let zero = audio::host_now();
     let started = Instant::now();
+    let switch = Arc::new(PauseSwitch::default());
     let writer = {
-        let feed = feed.clone();
-        std::thread::spawn(move || run(out, feed, with_sound.then_some(sound), fps, zero))
+        let (feed, switch) = (feed.clone(), switch.clone());
+        std::thread::spawn(move || run(out, feed, with_sound.then_some(sound), fps, zero, switch))
     };
-    Ok(Recording { started, stream: Some(stream), microphone, feed, writer: Some(writer), path, working, notes, camera: None })
+    let pause = (!format.gif).then_some(switch);
+    Ok(Recording { started, stream: Some(stream), microphone, feed, writer: Some(writer), path, working, notes, camera: None, pause })
 }
 
 impl Recording {
@@ -798,6 +1003,30 @@ impl Recording {
     pub fn with_camera(mut self, camera: Option<Bubble>) -> Recording {
         self.camera = camera;
         self
+    }
+
+    /// Pauses it, or carries on with it: what happens while it's paused is left out of the picture
+    /// and the sound, and the file plays straight through. The camera's bubble stays meanwhile. A
+    /// GIF can't be paused (see `pause_switch`), so this does nothing for one. The menu-bar icon
+    /// pauses it through `pause_switch`; this is for the tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(pause) = &self.pause {
+            pause.set_paused(paused);
+        }
+    }
+
+    /// Whether it's paused.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn paused(&self) -> bool {
+        self.pause.as_ref().is_some_and(|p| p.paused())
+    }
+
+    /// What pauses it, held weakly, so it's gone with the recording: for the menu-bar icon, which
+    /// lasts longer. None for a GIF, which can't be paused: its encoder shows each frame for as long
+    /// as it was on the screen, so the frame before a pause would be shown for all of it.
+    pub fn pause_switch(&self) -> Option<Weak<PauseSwitch>> {
+        self.pause.as_ref().map(Arc::downgrade)
     }
 
     /// Stops it and finishes the file; nothing is left in the working folder if that fails.
@@ -934,15 +1163,22 @@ pub fn check(hevc: bool) -> Result<String, String> {
 /// recorder a recording uses (`run`), fed as ScreenCaptureKit feeds it: frames as pixel buffers when
 /// the picture changes, and sound in pieces stamped with the host clock.
 fn record_test_picture(path: &Path, hevc: bool, length: Duration) -> Result<Written, String> {
+    record_test_picture_doing(path, hevc, 1, |_| std::thread::sleep(length))
+}
+
+/// `record_test_picture`, with its sound sent `burst` pieces at a time (late, as a busy Mac may
+/// send it), doing `meanwhile` with the recording's pause switch, and stopped once that's done.
+fn record_test_picture_doing(path: &Path, hevc: bool, burst: usize, meanwhile: impl FnOnce(&PauseSwitch)) -> Result<Written, String> {
     let fps = 30;
     // An odd area, as an area picked by hand often is.
     let size = output_size((320, 240), Some(Area { x: 8, y: 6, width: 201, height: 151 }));
     let (pieces, sound) = channel();
     let feed = Feed::new(Some(pieces.clone()));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switch = Arc::new(PauseSwitch::default());
     let source = {
-        let (feed, stop) = (feed.clone(), stop.clone());
-        std::thread::spawn(move || test_source(&feed, pieces, size, &stop))
+        let (feed, stop, switch) = (feed.clone(), stop.clone(), switch.clone());
+        std::thread::spawn(move || test_source(&feed, pieces, size, &stop, burst, &switch))
     };
     let opened = feed.first_frame().and_then(|()| Mp4::new(path, size.0, size.1, fps, hevc, true, Pace::RealTime));
     let mp4 = match opened {
@@ -955,10 +1191,10 @@ fn record_test_picture(path: &Path, hevc: bool, length: Duration) -> Result<Writ
     };
     let zero = audio::host_now();
     let writer = {
-        let feed = feed.clone();
-        std::thread::spawn(move || run(Out::Mp4(mp4), feed, Some(sound), fps, zero))
+        let (feed, switch) = (feed.clone(), switch.clone());
+        std::thread::spawn(move || run(Out::Mp4(mp4), feed, Some(sound), fps, zero, switch))
     };
-    std::thread::sleep(length);
+    meanwhile(&switch);
     feed.stop(audio::host_now());
     stop.store(true, Ordering::Relaxed);
     let made = source.join();
@@ -969,10 +1205,13 @@ fn record_test_picture(path: &Path, hevc: bool, length: Duration) -> Result<Writ
 }
 
 /// The test picture's source until `stop`: a bar moving across a gradient, changing about 25
-/// times a second, and a tone in 10 ms pieces.
-fn test_source(feed: &Feed, sound: Sender<Piece>, size: (u32, u32), stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+/// times a second, and a tone in 10 ms pieces, sent `burst` at a time. The tone is silent while
+/// `pause` says so, from a frame after it was paused (by when the recorder has paused), so any of
+/// a pause's sound left in a recording shows as silence.
+fn test_source(feed: &Feed, sound: Sender<Piece>, size: (u32, u32), stop: &std::sync::atomic::AtomicBool, burst: usize, pause: &PauseSwitch) -> Result<(), String> {
     let piece = (encode::AUDIO_RATE / 100) as usize;
     let start = audio::host_now();
+    let mut held = Vec::new();
     for n in 0.. {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -981,10 +1220,20 @@ fn test_source(feed: &Feed, sound: Sender<Piece>, size: (u32, u32), stop: &std::
         if n % 4 == 0 {
             feed.frame(at, test_frame(size, n / 4)?);
         }
-        let tone = |i: usize| 0.3 * ((n as usize * piece + i) as f32 * 440.0 * std::f32::consts::TAU / encode::AUDIO_RATE as f32).sin();
-        let _ = sound.send(Piece { lane: audio::MAC, at, samples: (0..piece).flat_map(|i| [tone(i), tone(i)]).collect() });
+        let (asked, _) = pause.read();
+        let level = if asked.paused && at >= asked.at + 34_000_000 { 0.0 } else { 0.3 };
+        let tone = |i: usize| level * ((n as usize * piece + i) as f32 * 440.0 * std::f32::consts::TAU / encode::AUDIO_RATE as f32).sin();
+        held.push(Piece { lane: audio::MAC, at, samples: (0..piece).flat_map(|i| [tone(i), tone(i)]).collect() });
+        if held.len() >= burst {
+            for piece in held.drain(..) {
+                let _ = sound.send(piece);
+            }
+        }
         // The next piece when its time comes, as a microphone sends it.
         std::thread::sleep(Duration::from_nanos((at + 10_000_000 - audio::host_now()).max(0) as u64));
+    }
+    for piece in held {
+        let _ = sound.send(piece);
     }
     Ok(())
 }
@@ -1222,6 +1471,235 @@ mod tests {
         assert!((sound_end - length.as_secs_f64()).abs() < 0.05, "the sound lasts until {sound_end} s, the picture {length:?}");
         assert!(movie.keyframes().iter().any(|k| k.abs_diff(Duration::from_secs(1)) < Duration::from_millis(40)), "a keyframe at 1 s: {:?}", movie.keyframes());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pausing_what_is_paused_or_resuming_what_isnt_changes_nothing() {
+        let switch = PauseSwitch::default();
+        switch.set_paused_at(false, || 5 * MS);
+        assert_eq!(switch.read().0, Asked { paused: false, at: 0 }, "carrying on with what isn't paused");
+        switch.set_paused_at(true, || 10 * MS);
+        switch.set_paused_at(true, || 20 * MS);
+        assert_eq!(switch.read().0, Asked { paused: true, at: 10 * MS }, "paused twice, it's paused from the first");
+        assert!(switch.paused());
+        switch.set_paused_at(false, || 30 * MS);
+        switch.set_paused_at(false, || 40 * MS);
+        assert_eq!(switch.read().0, Asked { paused: false, at: 30 * MS });
+        assert!(!switch.paused());
+        // What it's asked from now is asked after it was read.
+        let (_, read) = switch.read();
+        switch.set_paused(true);
+        assert!(switch.read().0.at >= read);
+    }
+
+    #[test]
+    fn finds_the_first_tick_at_or_after_a_time() {
+        for fps in [1, 7, 24, 30, 60] {
+            let steady = Steady::new(fps);
+            for t in (0..3_000_000_000i64).step_by(7_777_777).chain([0, steady.tick(5), steady.tick(5) + 1, steady.tick(5) - 1]) {
+                let first = steady.at_or_after(t);
+                assert!(steady.tick(first) >= t && (first == 0 || steady.tick(first - 1) < t), "{fps}: {t} ns gives tick {first}");
+            }
+        }
+        assert_eq!(Steady::new(30).at_or_after(-5), 0, "before the start");
+    }
+
+    #[test]
+    fn a_pause_moves_the_clock_on_by_how_long_it_lasted() {
+        let mut pauses = Pauses::default();
+        assert_eq!(pauses.removed(), 0);
+        pauses.resume(50 * MS);
+        assert!(pauses.done.is_empty() && pauses.since.is_none(), "carrying on with what isn't paused");
+        pauses.pause(100 * MS);
+        pauses.pause(150 * MS);
+        assert_eq!(pauses.since, Some(100 * MS), "paused twice, it's paused from the first");
+        assert_eq!(pauses.removed(), 0, "the pause under way isn't taken out of the clock yet");
+        pauses.resume(400 * MS);
+        assert_eq!((pauses.done.as_slice(), pauses.removed()), (&[(100 * MS, 400 * MS)][..], 300 * MS));
+        pauses.pause(1000 * MS);
+        pauses.resume(1200 * MS);
+        assert_eq!(pauses.removed(), 500 * MS, "two pauses");
+
+        // At 30 a second from `zero`, paused at tick 10 for 700 ms: tick 10 comes when it's resumed,
+        // and those after it a frame apart, as before.
+        let (steady, zero) = (Steady::new(30), 5_000_000 * MS);
+        let mut pauses = Pauses::default();
+        let paused = zero + steady.tick(10);
+        pauses.pause(paused);
+        pauses.resume(paused + 700 * MS);
+        let start = zero + pauses.removed();
+        assert_eq!(start + steady.tick(10), paused + 700 * MS);
+        assert_eq!(steady.tick(11) - steady.tick(10), steady.tick(1));
+    }
+
+    #[test]
+    fn sound_from_a_pause_is_left_out_and_the_rest_closes_up() {
+        // 48 frames a millisecond; paused from 100 ms to 300 ms after `zero`, which takes out 9600.
+        let zero = 1_000_000 * MS;
+        let mut pauses = Pauses::default();
+        pauses.pause(zero + 100 * MS);
+        pauses.resume(zero + 300 * MS);
+        let keep = |pauses: &Pauses, at: i64, count: usize| pauses.keep(zero, zero + at * MS, count);
+        assert_eq!(keep(&pauses, 0, 2400), [(0, 0..2400)], "before");
+        assert_eq!(keep(&pauses, 80, 1920), [(3840, 0..960)], "into the pause: up to where it began");
+        assert!(keep(&pauses, 150, 480).is_empty(), "from the pause, however late it comes");
+        assert_eq!(keep(&pauses, 290, 960), [(4800, 480..960)], "out of the pause: from where it ended, closed up");
+        assert_eq!(keep(&pauses, 90, 12_000), [(4320, 0..480), (4800, 10_080..12_000)], "across all of it");
+        assert_eq!(keep(&pauses, 400, 100), [(9600, 0..100)], "after");
+        // The parts from either side follow on from each other.
+        let (before, after) = (keep(&pauses, 80, 1920), keep(&pauses, 290, 960));
+        assert_eq!(before[0].0 + before[0].1.len() as i64, after[0].0);
+
+        // A pause under way lasts until further notice.
+        pauses.pause(zero + 500 * MS);
+        assert_eq!(keep(&pauses, 490, 960), [(23_520 - 9600, 0..480)]);
+        assert!(keep(&pauses, 600, 480).is_empty(), "from the pause under way");
+        assert_eq!(keep(&pauses, 400, 100), [(9600, 0..100)], "a piece that comes late, from before it");
+        // Without a pause, a piece goes where it was stamped, as it always has.
+        assert_eq!(Pauses::default().keep(zero, zero + 21 * MS, 1024), [(audio::frames(21 * MS), 0..1024)]);
+    }
+
+    #[test]
+    fn sound_waits_until_its_known_whether_it_was_paused() {
+        let (pieces, sound) = channel();
+        // 10 ms each.
+        let piece = |at: i64| Piece { lane: audio::MAC, at, samples: vec![0.0; 2 * 480] };
+        let mut waiting = Vec::new();
+        for at in [0, 10 * MS, 20 * MS] {
+            pieces.send(piece(at)).unwrap();
+        }
+        let at = |ready: Vec<Piece>| ready.iter().map(|p| p.at).collect::<Vec<_>>();
+        assert_eq!(at(settled(&sound, &mut waiting, 25 * MS)), [0, 10 * MS], "those over by when the switch was read");
+        assert_eq!(waiting.len(), 1, "the one still going then waits");
+        pieces.send(piece(30 * MS)).unwrap();
+        assert_eq!(at(settled(&sound, &mut waiting, 30 * MS)), [20 * MS]);
+        assert!(settled(&sound, &mut waiting, 39 * MS).is_empty(), "not quite over");
+        assert_eq!(at(settled(&sound, &mut waiting, 40 * MS)), [30 * MS]);
+        assert!(waiting.is_empty());
+    }
+
+    /// What the recorder made of the test picture while doing `meanwhile` with its pause switch,
+    /// with the sound sent `burst` pieces at a time: one, as soon as each begins, so sound from
+    /// after a pause begins comes before the recorder reaches that tick; or five (50 ms late, at
+    /// most), so some from before a pause comes after it began, and some from the pause after it
+    /// ended. And where. None if this Mac has no H.264 encoder.
+    fn record_test_picture_pausing(name: &str, burst: usize, meanwhile: impl FnOnce(&PauseSwitch)) -> Option<(PathBuf, Written)> {
+        let dir = std::env::temp_dir().join(format!("rsnip-sck-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("paused.mp4");
+        match record_test_picture_doing(&path, false, burst, meanwhile) {
+            Ok(written) => Some((path, written)),
+            Err(e) if e.contains("encoder") => {
+                let _ = std::fs::remove_dir_all(&dir);
+                crate::testing::skipped(e);
+                None
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// The test picture's file, as it should be however it was paused: a frame a tick but those
+    /// dropped, the picture and the sound as long as each other, and neither with a hole in it:
+    /// no frame further from the one before than a frame, unless one was dropped there, no gap
+    /// between the sound's AAC frames, and no silence where a pause was, but for a hundredth of a
+    /// second at most after each of the `resumed` pauses: the test tone's piece it was resumed in
+    /// the middle of was made while it was paused, so it's silent.
+    fn closed_up(path: &Path, written: &Written, resumed: usize) -> Movie {
+        let movie = Movie::open(path).unwrap();
+        assert_eq!(movie.frames() as u64 + written.dropped, written.frames, "a frame a tick, but those dropped");
+        let length = movie.duration();
+        assert!(length.abs_diff(Duration::from_nanos(Steady::new(30).tick(written.frames) as u64)) <= Duration::from_millis(34), "{length:?} for {} frames", written.frames);
+        let shown = movie.shown();
+        let gaps: Vec<(usize, f64)> = shown[0].windows(2).enumerate().filter(|(_, w)| w[1] - w[0] > 0.05).map(|(i, w)| (i, w[1] - w[0])).collect();
+        assert!(gaps.len() as u64 <= written.dropped, "the picture has holes after frames {gaps:?}, with {} dropped", written.dropped);
+        assert!(movie.has_sound());
+        let sound_end = shown[1].last().unwrap() + 1024.0 / encode::AUDIO_RATE as f64;
+        assert!((sound_end - length.as_secs_f64()).abs() < 0.05, "the sound lasts until {sound_end} s, the picture {length:?}");
+        assert!(shown[1].windows(2).all(|w| (w[1] - w[0] - 1024.0 / 48_000.0).abs() < 1e-6), "the sound's frames follow on");
+        let quiet = quiet(path, length.as_secs_f64());
+        assert!(quiet.len() <= resumed, "silence in the sound at {quiet:?} s");
+        movie
+    }
+
+    /// Where the test picture's tone is silent in `path`, a recording `length` seconds long: the
+    /// start of each hundredth of a second, but for the first and last tenth, whose root mean
+    /// square is under a quarter of the tone's, as macOS's own `afconvert` decodes it.
+    fn quiet(path: &Path, length: f64) -> Vec<f64> {
+        let wav = path.with_extension("wav");
+        let status = std::process::Command::new("afconvert").args(["-f", "WAVE", "-d", "LEI16@48000"]).arg(path).arg(&wav).status().unwrap();
+        assert!(status.success());
+        let data = std::fs::read(&wav).unwrap();
+        std::fs::remove_file(&wav).unwrap();
+        let at = data.windows(4).position(|w| w == b"data").unwrap() + 8;
+        // Interleaved stereo: 960 samples a hundredth.
+        let samples: Vec<f64> = data[at..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0).collect();
+        let level = |c: &[f64]| (c.iter().map(|s| s * s).sum::<f64>() / c.len() as f64).sqrt();
+        let tone = 0.3 / 2f64.sqrt();
+        samples.chunks_exact(960).enumerate().map(|(n, c)| (n as f64 / 100.0, level(c))).filter(|&(t, l)| t >= 0.1 && t + 0.11 <= length && l < tone / 4.0).map(|(t, _)| t).collect()
+    }
+
+    /// The test picture, paused in the middle for 700 ms: the file is shorter by the pause, and
+    /// plays straight through.
+    #[test]
+    fn a_pause_is_left_out_of_the_recording() {
+        let (mut begun, mut paused, mut resumed, mut ended) = (0, 0, 0, 0);
+        let Some((path, written)) = record_test_picture_pausing("paused", 1, |switch| {
+            begun = audio::host_now();
+            std::thread::sleep(Duration::from_millis(600));
+            paused = audio::host_now();
+            switch.set_paused(true);
+            std::thread::sleep(Duration::from_millis(700));
+            resumed = audio::host_now();
+            switch.set_paused(false);
+            std::thread::sleep(Duration::from_millis(700));
+            ended = audio::host_now();
+        }) else {
+            return;
+        };
+        let frame = Steady::new(30).tick(1);
+        let left_out = written.paused.as_nanos() as i64;
+        // From the first tick at or after it was paused, to when it was resumed.
+        assert!(left_out <= resumed - paused + MS && left_out >= resumed - paused - frame - MS, "{:?} left out of a pause of {} ms", written.paused, (resumed - paused) / MS);
+        // The rest is in it: from the start to the first tick at or after it was stopped.
+        let length = Steady::new(30).tick(written.frames);
+        assert!((ended - begun - MS..=ended - begun + 2 * frame).contains(&(length + left_out)), "{} ms with {} ms left out, in {} ms", length / MS, left_out / MS, (ended - begun) / MS);
+        closed_up(&path, &written, 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Two pauses, then a third still under way when it's stopped, which ends the file where it
+    /// was paused; pausing again while it's paused, and resuming while it isn't, change nothing.
+    #[test]
+    fn pauses_twice_then_stops_while_paused() {
+        let (mut begun, mut lengths, mut last) = (0, Vec::new(), 0);
+        let Some((path, written)) = record_test_picture_pausing("paused-twice", 5, |switch| {
+            let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+            begun = audio::host_now();
+            switch.set_paused(false);
+            wait(400);
+            for _ in 0..2 {
+                let paused = audio::host_now();
+                switch.set_paused(true);
+                wait(200);
+                switch.set_paused(true);
+                wait(200);
+                lengths.push(audio::host_now() - paused);
+                switch.set_paused(false);
+                wait(400);
+            }
+            last = audio::host_now();
+            switch.set_paused(true);
+            wait(400);
+        }) else {
+            return;
+        };
+        let frame = Steady::new(30).tick(1);
+        let (asked, left_out) = (lengths.iter().sum::<i64>(), written.paused.as_nanos() as i64);
+        assert!(left_out <= asked + 2 * MS && left_out >= asked - 2 * frame - 2 * MS, "{:?} left out of pauses of {lengths:?}", written.paused);
+        let length = Steady::new(30).tick(written.frames);
+        assert!((last - begun - MS..=last - begun + 2 * frame).contains(&(length + left_out)), "ends where it was last paused: {} ms with {} ms left out, paused {} ms in", length / MS, left_out / MS, (last - begun) / MS);
+        closed_up(&path, &written, 2);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -1473,6 +1951,57 @@ mod tests {
         let (recorded, written) = record(None, format(false, false, 30, true), 0.0, &dir);
         assert!(written.frames >= 1);
         assert!(Movie::open(&recorded.path).unwrap().frames() >= 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The display with its sound, paused for a second in the middle of three: two seconds in the
+    /// file, which play straight through, the camera's bubble (if there were one) left alone.
+    #[test]
+    #[ignore = "records the real screen"]
+    fn pauses_a_recording_of_the_display() {
+        let dir = folder("paused");
+        let display = screen::display_under_pointer().unwrap();
+        let source = Source::display(&display).unwrap();
+        let (pinging, moving) = (ping(), move_pointer());
+        let mut recording = start(&source, source.size(), None, format(false, false, 30, true), &dir).unwrap();
+        let switch = recording.pause_switch().expect("an MP4 can be paused");
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!recording.paused());
+        recording.set_paused(true);
+        assert!(recording.paused() && switch.upgrade().is_some_and(|s| s.paused()), "the icon sees it paused");
+        std::thread::sleep(Duration::from_secs(1));
+        recording.set_paused(false);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!recording.ended());
+        let (recorded, written) = recording.finish().unwrap();
+        drop((pinging, moving, recording));
+        assert!(switch.upgrade().is_none(), "the switch is gone with the recording");
+        eprintln!("{}: {} frames ({} new), {} dropped, {:?} left out, note {:?}", recorded.path.display(), written.frames, written.changed, written.dropped, written.paused, recorded.note);
+        assert!(written.paused.abs_diff(Duration::from_millis(1000)) <= Duration::from_millis(40), "{:?} left out", written.paused);
+        let size = (display.pixels.0 & !1, display.pixels.1 & !1);
+        let movie = check_mp4(&recorded.path, size, 30, 2.0, &written, true);
+        let shown = movie.shown();
+        let sound_end = shown[1].last().unwrap() + 1024.0 / encode::AUDIO_RATE as f64;
+        assert!((sound_end - movie.duration().as_secs_f64()).abs() < 0.05, "sound to {sound_end}, picture {:?}", movie.duration());
+        assert!(shown[1].windows(2).all(|w| (w[1] - w[0] - 1024.0 / 48_000.0).abs() < 1e-6), "continuous");
+        keep_sample(&recorded.path);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A GIF has no pause switch, and asking it to pause does nothing.
+    #[test]
+    #[ignore = "records the real screen"]
+    fn a_gif_cant_be_paused() {
+        let dir = folder("gif-paused");
+        let display = screen::display_under_pointer().unwrap();
+        let source = Source::display(&display).unwrap();
+        let area = Area { x: 0, y: 0, width: 320, height: 240 };
+        let recording = start(&source, source.size(), Some(area), format(true, false, 30, false), &dir).unwrap();
+        assert!(recording.pause_switch().is_none());
+        recording.set_paused(true);
+        assert!(!recording.paused());
+        std::thread::sleep(Duration::from_millis(500));
+        recording.stop().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

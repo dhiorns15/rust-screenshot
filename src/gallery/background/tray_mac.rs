@@ -4,7 +4,8 @@
 //!
 //! AppKit runs on the main thread, so `background::run` goes on on a thread of its own beside it
 //! (see `beside_app`): this is that thread's handle on the icon, and the icon's menu sends its
-//! commands to the loop on `tx`. The icon holds RSnip's keyboard shortcuts too (see
+//! commands to the loop on `tx`, but for pausing a recording, which it asks of the recording
+//! itself (see `record_mac::Pausing`). The icon holds RSnip's keyboard shortcuts too (see
 //! `mac::hotkeys`): they work while it's in the menu bar, and send their commands the same way.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use super::super::platform;
 use super::super::screenshot::{self, Capture};
+use super::record_mac::{Pausing, PAUSING};
 use super::Command;
 use crate::mac::hotkeys::{self, Hotkeys};
 use crate::mac::tray::{self as menu_bar, Click, Entry};
@@ -41,7 +43,7 @@ pub(super) fn spawn(tx: Sender<Command>, shown: Arc<AtomicBool>, scroll: bool) -
     let (answer, answered) = channel();
     let menu_tx = tx.clone();
     menu_bar::on_main(move |mtm| {
-        let _ = answer.send(menu_bar::show(mtm, Box::new(Icon { tx: menu_tx, scroll })));
+        let _ = answer.send(menu_bar::show(mtm, Box::new(Icon { tx: menu_tx, scroll, pausing: &PAUSING })));
     })?;
     answered.recv_timeout(ANSWER).map_err(|_| "the menu bar didn't take it in".to_owned())??;
     shown.store(true, Ordering::Relaxed);
@@ -106,6 +108,8 @@ struct Icon {
     tx: Sender<Command>,
     /// Scrolling captures can be taken.
     scroll: bool,
+    /// The recording under way, to pause.
+    pausing: &'static Pausing,
 }
 
 /// What clicking the icon does.
@@ -130,30 +134,58 @@ fn does(how: Click, recording: bool) -> Does {
 /// A scrolling capture, from the menu.
 const SCROLL: Command = Command::Capture(Capture { mode: screenshot::Mode::Scroll, delay: 0 });
 
-/// Every command the menu can have, each item's by where it is here: the same whether RSnip is
-/// recording or not, so an item chosen as that changes still does what it said.
-const COMMANDS: [Command; 9] = [Command::StopRecording, Command::RecordScreen, Command::RecordArea, SCROLL, Command::OpenLibrary, Command::OpenFolder, Command::CapturePanel, Command::Settings, Command::Quit];
+/// What choosing an item of the menu does: sends the loop a command, or pauses the recording or
+/// carries on with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Act {
+    Send(Command),
+    Pause,
+    Resume,
+}
+
+/// Everything the menu's items can do, each item's by where it is here: the same whether RSnip is
+/// recording or not, or paused, so an item chosen as that changes still does what it said.
+const ACTS: [Act; 11] = [
+    Act::Pause,
+    Act::Resume,
+    Act::Send(Command::StopRecording),
+    Act::Send(Command::RecordScreen),
+    Act::Send(Command::RecordArea),
+    Act::Send(SCROLL),
+    Act::Send(Command::OpenLibrary),
+    Act::Send(Command::OpenFolder),
+    Act::Send(Command::CapturePanel),
+    Act::Send(Command::Settings),
+    Act::Send(Command::Quit),
+];
 
 /// The menu's items (`None` for a line between them), as Linux's (see `tray_linux::menu`): what to
-/// record, or stopping, then the library, folder, capture panel and Settings, then Quit.
-fn entries(recording: bool, scroll: bool) -> Vec<Option<(&'static str, Command)>> {
+/// record, or pausing (as on Windows; `paused` says whether it is, and is `None` for a recording
+/// that can't be) and stopping; then the library, folder, capture panel and Settings, then Quit.
+fn entries(recording: bool, paused: Option<bool>, scroll: bool) -> Vec<Option<(&'static str, Act)>> {
+    let send = |label, command| Some((label, Act::Send(command)));
     let mut items = if recording {
-        vec![Some(("Stop recording", Command::StopRecording))]
+        let pause = match paused {
+            Some(false) => Some(("Pause recording", Act::Pause)),
+            Some(true) => Some(("Resume recording", Act::Resume)),
+            None => None,
+        };
+        pause.into_iter().map(Some).chain([send("Stop recording", Command::StopRecording)]).collect()
     } else {
-        let mut items = vec![Some(("Record screen or window…", Command::RecordScreen)), Some(("Record an area…", Command::RecordArea))];
+        let mut items = vec![send("Record screen or window…", Command::RecordScreen), send("Record an area…", Command::RecordArea)];
         if scroll {
-            items.push(Some(("Scrolling capture…", SCROLL)));
+            items.push(send("Scrolling capture…", SCROLL));
         }
         items
     };
     items.extend([
         None,
-        Some(("Open library", Command::OpenLibrary)),
-        Some(("Open screenshots folder", Command::OpenFolder)),
-        Some(("Capture panel…", Command::CapturePanel)),
-        Some(("Settings", Command::Settings)),
+        send("Open library", Command::OpenLibrary),
+        send("Open screenshots folder", Command::OpenFolder),
+        send("Capture panel…", Command::CapturePanel),
+        send("Settings", Command::Settings),
         None,
-        Some(("Quit RSnip", Command::Quit)),
+        send("Quit RSnip", Command::Quit),
     ]);
     items
 }
@@ -172,30 +204,48 @@ impl menu_bar::Behaviour for Icon {
     }
 
     fn menu(&self, recording: bool) -> Vec<Entry> {
-        let which = |command| COMMANDS.iter().position(|&c| c == command).expect("every command the menu has is in COMMANDS");
-        entries(recording, self.scroll).into_iter().map(|entry| entry.map_or(Entry::Separator, |(label, command)| Entry::Item(label, which(command)))).collect()
+        let which = |act| ACTS.iter().position(|&a| a == act).expect("everything the menu does is in ACTS");
+        entries(recording, self.pausing.paused(), self.scroll).into_iter().map(|entry| entry.map_or(Entry::Separator, |(label, act)| Entry::Item(label, which(act)))).collect()
     }
 
     fn chose(&self, which: usize) {
-        if let Some(&command) = COMMANDS.get(which) {
-            let _ = self.tx.send(command);
+        match ACTS.get(which) {
+            Some(&Act::Send(command)) => {
+                let _ = self.tx.send(command);
+            }
+            Some(Act::Pause) => self.pausing.set_paused(true),
+            Some(Act::Resume) => self.pausing.set_paused(false),
+            None => {}
         }
     }
 
     fn tool_tip(&self, recording: bool) -> &'static str {
-        if recording { "RSnip: recording. Click to stop" } else { "RSnip: click to take a screenshot or record" }
+        match (recording, self.pausing.paused()) {
+            (true, Some(true)) => "RSnip: recording (paused). Click to stop",
+            (true, _) => "RSnip: recording. Click to stop",
+            (false, _) => "RSnip: click to take a screenshot or record",
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gallery::recorder::PauseSwitch;
     use crate::mac::tray::Behaviour;
+    use std::sync::mpsc::Receiver;
 
-    /// The menu's labels (`-` for a line), and what choosing each sends.
-    fn menu(recording: bool, scroll: bool) -> Vec<(&'static str, Option<Command>)> {
+    /// An icon, what its menu sends, and where it finds the recording to pause (its own, so tests
+    /// don't share it).
+    fn icon(scroll: bool) -> (Icon, Receiver<Command>, &'static Pausing) {
         let (tx, rx) = channel();
-        let icon = Icon { tx, scroll };
+        let pausing = Box::leak(Box::new(Pausing::new()));
+        (Icon { tx, scroll, pausing }, rx, pausing)
+    }
+
+    /// The menu's labels (`-` for a line), and what choosing each sends, with no recording to pause.
+    fn menu(recording: bool, scroll: bool) -> Vec<(&'static str, Option<Command>)> {
+        let (icon, rx, _) = icon(scroll);
         icon.menu(recording)
             .into_iter()
             .map(|entry| match entry {
@@ -224,21 +274,99 @@ mod tests {
         assert_eq!(menu(false, false), [&record[..], &rest].concat());
         assert_eq!(menu(false, true), [&record[..], &[("Scrolling capture…", Some(SCROLL))], &rest].concat(), "with scrolling captures");
         let stop = [("Stop recording", Some(Command::StopRecording))];
-        assert_eq!(menu(true, false), [&stop[..], &rest].concat(), "only stopping, while recording");
+        assert_eq!(menu(true, false), [&stop[..], &rest].concat(), "only stopping, while recording what can't be paused (a GIF)");
         assert_eq!(menu(true, true), [&stop[..], &rest].concat(), "and no scrolling capture");
+    }
+
+    /// The labels of `icon`'s menu, up to the first line.
+    fn first_labels(icon: &Icon, recording: bool) -> Vec<&'static str> {
+        icon.menu(recording).into_iter().map_while(|entry| if let Entry::Item(label, _) = entry { Some(label) } else { None }).collect()
+    }
+
+    /// Where `label` is in `icon`'s menu, to choose it.
+    fn item(icon: &Icon, recording: bool, label: &str) -> usize {
+        let menu = icon.menu(recording);
+        let which = menu.iter().find_map(|entry| match *entry {
+            Entry::Item(l, which) if l == label => Some(which),
+            _ => None,
+        });
+        which.unwrap_or_else(|| panic!("no {label} in {menu:?}"))
+    }
+
+    #[test]
+    fn while_recording_the_menu_pauses_and_resumes_it() {
+        let (icon, rx, pausing) = icon(true);
+        let switch = Arc::new(PauseSwitch::default());
+        pausing.hold(Some(Arc::downgrade(&switch)));
+        assert_eq!(first_labels(&icon, true), ["Pause recording", "Stop recording"], "as on Windows");
+        assert_eq!(first_labels(&icon, false), ["Record screen or window…", "Record an area…", "Scrolling capture…"], "nothing to pause when it isn't recording");
+        icon.chose(item(&icon, true, "Pause recording"));
+        assert!(switch.paused());
+        assert_eq!(first_labels(&icon, true), ["Resume recording", "Stop recording"]);
+        icon.chose(item(&icon, true, "Resume recording"));
+        assert!(!switch.paused());
+        assert_eq!(first_labels(&icon, true), ["Pause recording", "Stop recording"]);
+        assert!(rx.try_recv().is_err(), "the loop isn't told");
+        // Stopping works the same, paused or not.
+        switch.set_paused(true);
+        icon.chose(item(&icon, true, "Stop recording"));
+        assert_eq!(rx.try_recv(), Ok(Command::StopRecording));
+        assert!(!icon.clicked(Click::Plain, true, (100, 24)), "clicking the icon stops it too");
+        assert_eq!(rx.try_recv(), Ok(Command::StopRecording));
+        // Gone with the recording.
+        drop(switch);
+        assert_eq!(first_labels(&icon, true), ["Stop recording"]);
     }
 
     #[test]
     fn an_item_does_what_it_said_after_recording_starts() {
-        let (tx, rx) = channel();
-        let icon = Icon { tx, scroll: true };
+        let (icon, rx, pausing) = icon(true);
         let Entry::Item("Record an area…", which) = icon.menu(false)[1] else { panic!("{:?}", icon.menu(false)) };
         // Opened before recording started, chosen after.
+        let switch = Arc::new(PauseSwitch::default());
+        pausing.hold(Some(Arc::downgrade(&switch)));
         let _ = icon.menu(true);
         icon.chose(which);
         assert_eq!(rx.try_recv(), Ok(Command::RecordArea));
-        icon.chose(COMMANDS.len());
+        assert!(!switch.paused());
+        icon.chose(ACTS.len());
         assert!(rx.try_recv().is_err(), "nothing for an item there isn't");
+    }
+
+    #[test]
+    fn pause_and_resume_do_what_they_said_after_it_changed() {
+        let (icon, rx, pausing) = icon(false);
+        let switch = Arc::new(PauseSwitch::default());
+        pausing.hold(Some(Arc::downgrade(&switch)));
+        // Opened while it wasn't paused, chosen once it was: it stays paused.
+        let pause = item(&icon, true, "Pause recording");
+        switch.set_paused(true);
+        icon.chose(pause);
+        assert!(switch.paused());
+        // Opened while it was paused, chosen once it wasn't: it carries on.
+        let resume = item(&icon, true, "Resume recording");
+        switch.set_paused(false);
+        icon.chose(resume);
+        assert!(!switch.paused());
+        // Chosen once the recording has gone: nothing to do, and nothing sent.
+        drop(switch);
+        icon.chose(pause);
+        icon.chose(resume);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(pausing.paused(), None);
+    }
+
+    #[test]
+    fn the_tip_says_whether_it_is_paused() {
+        let (icon, _rx, pausing) = icon(false);
+        assert_eq!(icon.tool_tip(false), "RSnip: click to take a screenshot or record");
+        assert_eq!(icon.tool_tip(true), "RSnip: recording. Click to stop", "a recording that can't be paused");
+        let switch = Arc::new(PauseSwitch::default());
+        pausing.hold(Some(Arc::downgrade(&switch)));
+        assert_eq!(icon.tool_tip(true), "RSnip: recording. Click to stop");
+        icon.chose(item(&icon, true, "Pause recording"));
+        assert_eq!(icon.tool_tip(true), "RSnip: recording (paused). Click to stop", "as Windows' says");
+        assert_eq!(icon.tool_tip(false), "RSnip: click to take a screenshot or record", "once the icon no longer shows it recording");
     }
 
     #[test]
@@ -247,8 +375,7 @@ mod tests {
         assert_eq!(does(Click::Plain, true), Does::Send(Command::StopRecording), "as on Linux");
         assert_eq!(does(Click::Secondary, false), Does::Menu);
         assert_eq!(does(Click::Secondary, true), Does::Menu, "with Stop recording in it");
-        let (tx, rx) = channel();
-        let icon = Icon { tx, scroll: false };
+        let (icon, rx, _) = icon(false);
         assert!(icon.clicked(Click::Secondary, false, (100, 24)), "the menu opens");
         assert!(rx.try_recv().is_err(), "and nothing's sent");
         assert!(!icon.clicked(Click::Plain, true, (100, 24)));
