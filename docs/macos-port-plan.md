@@ -412,6 +412,16 @@ page. **Done when:** an older local bundle updates itself from a test release.
   sound 44 ms early. A cut keeps a sound track's roll group now; a source without one cuts
   exactly as before (tested). Whether Windows' or Linux's recordings carry the group, and so
   change, is not known here. Other sample groups are still left out of a cut.
+- **Where the second session stopped (usage limit):** integration at `3579565` + this note is
+  green on all three systems and holds E1, E4, E5, the cutter fix and the follow-up pass.
+  **E2 pin** is built on `macos/e2-pin` (pushed; the builder's checks clean, 775 tests) but
+  **not reviewed and not merged**: its diff was only partly read (the native `NSMenu` in
+  `src/mac/menu.rs` and the window's start looked right), nothing of it has run on a real
+  screen (the Mac was locked), and it has had no fix round. **E3 overlay** was still being
+  built on `macos/e3-overlay` when the builder was stopped: look at that branch and at its
+  worktree for uncommitted work, review what's there, and either finish it here or brief a new
+  builder from it. Then: one documents pass (the builders' sentences for E2, E3, E4 and E5 are
+  in this session's reports; E4 and E5's are summarised above), and the hands-on pass.
 - **Extras, being built** (one builder each, from integration, sharing finished worktrees' build
   folders through a `target` symlink as the disk is nearly full): E2 pin on `macos/e2-pin`, E3 overlay on
   `macos/e3-overlay`. E6 waits for a certificate. Builders
