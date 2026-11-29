@@ -24,7 +24,7 @@ they are.
 | SFTP | The server and folder; signs in with your SSH keys through the system's OpenSSH, never a stored password | With a public address for the folder |
 | WebDAV | The folder's address, a user name and (app) password | With a public address for the folder |
 | S3-compatible | Endpoint, bucket, an access key ID and secret (AWS, R2, B2, Wasabi, MinIO) | With a public address for the bucket |
-| SMB share | The share (`\\nas\shots`), and a user and password or none; Samba's `smbclient` on Linux | With a public address for the folder |
+| SMB share | The share (`\\nas\shots`), and a user and password or none; Samba's `smbclient` on Linux and macOS | With a public address for the folder |
 | FTPS | The server, user, password and folder; FTP over TLS only, and a NAS's self-signed certificate can be trusted by its fingerprint | With a public address for the folder |
 | Dropbox | A free Dropbox app of your own (its App key), and signing in to it from RSnip | A Dropbox link to the file |
 | Google Drive | Signing in to your Google account with a code, from any browser; RSnip sees only its own files | A Google Drive link anyone can open |
@@ -144,7 +144,10 @@ A folder on a Windows share, a Samba server or a NAS.
   and password, or none.
 - **Signs in:** on Windows, with Windows' own file sharing: as you are signed in to Windows when no
   user is given, else as that user until you sign out. On Linux, with Samba's `smbclient` (the
-  `smbclient` package; `samba-client` on Fedora and openSUSE), as a guest when no user is given.
+  `smbclient` package; `samba-client` on Fedora and openSUSE), as a guest when no user is given. On
+  macOS, the same, but a Mac doesn't come with `smbclient`: install Homebrew's `samba` package
+  (`brew install samba`), and RSnip finds it in Homebrew's folder even when it was started at
+  sign-in.
 - **Needs:** that user may write to the share (share and folder permissions both: *Change* or
   *Full control*), and make the folder if it isn't there.
 - **Test:** connects and looks for the folder, changing nothing.

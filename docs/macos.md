@@ -12,15 +12,30 @@ library) works as on Windows, to paste into Finder, a chat or an email. In the l
 the shortcuts these docs write with Ctrl use Command (⌘Z to undo, ⇧⌘Z to redo), and the hover
 texts say so.
 
+Drag a thumbnail out of the library to copy the file into Finder, onto the Desktop, or into Mail,
+Messages, a chat app or a browser's upload area; if it's one of several selected, all of them go.
+It's always a copy (holding Command doesn't make it a move), and dropping it back on the library
+does nothing.
+
+The library also lists macOS's own screen recordings (QuickTime `.mov` files from Shift-Command-5
+or QuickTime Player) in its folder. They show their first frame, play with their sound, can be
+trimmed (the trimmed copy is another `.mov` beside it, starting at the keyframe at or before where
+you chose) and can be saved as a GIF. A `.mov` that can't be played (a codec macOS has no decoder
+for, a damaged file) says why in the player. *Bring in macOS's screenshots and recordings*, in
+*Settings → Library & editor*, moves new ones into RSnip's folder as they're made (see [Installing
+on macOS](#installing-on-macos)).
+
+*Pin to screen* (in the editor's *Export* menu and a thumbnail's right-click menu, or `rsnip --pin
+<file>`) keeps a picture on top of other windows on every Space. Drag it to move it, scroll over it
+to fade it, Command-scroll or pinch to zoom it, and double-click it or press Esc to close it.
+Right-click or Control-click it to copy it, save it to the library or show it at its actual size.
+Pins stay open after the library and the menu-bar icon close.
+
 Not on macOS yet:
 
-- What Windows' selection overlay does: clicking a window to capture it, the magnifier, and picking
-  an area across all the displays at once. On a Mac you pick an area on the display the mouse
-  pointer is on.
-- Pinning a screenshot to the screen, dragging files out of the library, and pausing a GIF
-  recording (an MP4 can be [paused](#pausing)).
+- Pausing a GIF recording (an MP4 can be [paused](#pausing)).
 - WebM recordings, which RSnip makes on Linux when there's no H.264 encoder: the library lists
-  them, but they can't be played on a Mac. Nor are macOS's own screen recordings (`.mov`) listed.
+  them, but they can't be played on a Mac.
 
 To build it yourself instead, see [Building](building.md#on-macos).
 
@@ -36,15 +51,16 @@ A release that isn't notarized by Apple is one macOS won't open the first time, 
 who made it: allow it under *System Settings → Privacy & Security*, then open it again. After that
 it opens as any other app.
 
-Opening RSnip opens the library, which puts RSnip's icon in the menu bar. Screenshots and
-recordings go to `~/RSnip` (the `RSnip` folder in your home folder) unless you choose another in
-*Settings → Library & editor*. macOS's own screenshot keys (Shift-Command-3, 4 and 5) keep working
-and keep saving where they did, to the Desktop or the folder chosen in the Screenshot app's
-*Options*. Turn on *Bring in macOS's screenshots*, in the same place, and RSnip moves each new one
-from there into its folder as it's taken, so the library has them too. It moves only the
-screenshots macOS marked as its own, never anything else in that folder, and only those taken
-since you turned it on (*Move them here*, when you change RSnip's folder, is for the ones before).
-It's off unless you turn it on; the menu-bar icon or the library does it.
+Opening RSnip opens the library, which puts RSnip's icon in the menu bar. Screenshots and recordings
+go to `~/RSnip` (the `RSnip` folder in your home folder) unless you choose another in *Settings →
+Library & editor*. macOS's own screenshot keys (Shift-Command-3, 4 and 5) keep working and keep
+saving where they did, to the Desktop or the folder chosen in the Screenshot app's *Options*. Turn
+on *Bring in macOS's screenshots and recordings*, in the same place, and RSnip moves each new
+screenshot and screen recording from there into its folder as it's made, so the library has them
+too. It moves only the files macOS marked as its own captures, never anything else in that folder,
+and a recording only once macOS has finished writing it. Only those made since you turned it on are
+moved (*Move them here*, when you change RSnip's folder, is for the ones before). It's off unless
+you turn it on; the menu-bar icon or the library does it.
 
 To remove RSnip, first turn off *Start when you sign in* in *Settings → General* if it's on, then
 move RSnip.app to the Trash. Your screenshots and settings are kept.
@@ -89,17 +105,34 @@ e.g. `/Applications/RSnip.app/Contents/MacOS/rsnip --region`):
 
 | Command | What it does on macOS |
 | --- | --- |
-| `rsnip --region` | Shows the display the mouse pointer is on, still, to drag over the part to capture. Enter takes the whole display; Esc cancels |
+| `rsnip --region` | Freezes every display at once and shows the [picker](#the-area-picker) on all of them, to drag over the part to capture, click a window or take a whole display. Esc cancels |
 | `rsnip --full` | Captures every display at once, as one image laid out as they're arranged |
-| `rsnip --delay 5` | A region capture in 5 seconds (1 to 60), on the display the pointer is on by then |
+| `rsnip --delay 5` | A region capture in 5 seconds (1 to 60): the displays are frozen when the time is up |
 | `rsnip --last` | The same area as last time, on the display under the pointer; if that display isn't the size the area was picked on, you pick again |
-| `rsnip --text` | Drag over text to copy it, or over a QR code to copy what it holds |
+| `rsnip --text` | Drag over text, on any display, to copy it, or over a QR code to copy what it holds |
 | `rsnip --scroll` | A [scrolling capture](#scrolling-capture) |
 
 As on the other systems, the screenshot is copied to the clipboard and saved to RSnip's folder (or
-opened in the editor, as Settings says), and a notification says so. The area picker covers the
-whole display, menu bar and Dock too, and shows it pixel for pixel. Captures don't include the
+opened in the editor, as Settings says), and a notification says so. Captures don't include the
 mouse pointer. RSnip's icon takes the screenshot, starting if it isn't running.
+
+### The area picker
+
+`rsnip --region`, `--text`, `--scroll` and recording an area all pick the same way. RSnip freezes
+every display at once and shows the picker on each, covering the whole display, menu bar and Dock
+too, pixel for pixel; pick on whichever display you like. A line at the top says what to do: "Drag
+over the area to capture · Click a window · Return: this whole screen · M: magnifier · Esc:
+cancel". Hovering outlines the window under the pointer. A click takes that window as it looked,
+with anything in front of it; a click on bare desktop takes the whole screen; a drag takes the
+area; Return takes the whole of the display the pointer is on; Esc cancels. When recording, a
+clicked window means that part of its display (recording a window by itself is still macOS's own
+picker, see [Recording on macOS](#recording-on-macos)).
+
+A magnifier next to the pointer shows the pixels under it, enlarged, with the pixel's position
+(unlike on Windows, not its colour). M hides or shows it. *Show the magnifier* in *Settings →
+Capture* (or *Magnifier* in the capture panel) decides whether it starts shown; it's on unless you
+turn it off.
+`rsnip --last` is unchanged: the same area as last time, on the display under the pointer.
 
 Text is read with macOS's own text recognition (Vision), so there's nothing to install, and the
 text never leaves the Mac. It also makes screenshots searchable by their words in the library
@@ -109,14 +142,14 @@ without it.
 ### Scrolling capture
 
 *Scrolling capture…* in the icon's menu, *Scrolling* in the capture panel, or `rsnip --scroll`
-captures a page or document longer than the screen. Drag over the part that scrolls, on the display
-the pointer is on (Enter takes the whole display): RSnip moves the mouse pointer there, turns the
-mouse wheel until the page stops moving, and stitches what it saw into one tall image, with a
-sticky header or footer once. It then goes on like any screenshot: copied, saved and opened in the
-editor as Settings says. Esc stops it early, keeping what it has; it also stops after 60 steps or
-30,000 pixels. Keep the mouse still meanwhile, as the wheel scrolls whatever is under the pointer,
-which goes back where it was at the end. It needs the Accessibility permission (see
-[Permissions](#permissions)).
+captures a page or document longer than the screen. Pick the part that scrolls in the
+[picker](#the-area-picker), on any display: drag over it, or click its window (Return takes the
+whole display the pointer is on). RSnip moves the mouse pointer there, turns the mouse wheel until
+the page stops moving, and stitches what it saw into one tall image, with a sticky header or footer
+once. It then goes on like any screenshot: copied, saved and opened in the editor as Settings says.
+Esc stops it early, keeping what it has; it also stops after 60 steps or 30,000 pixels. Keep the
+mouse still meanwhile, as the wheel scrolls whatever is under the pointer, which goes back where it
+was at the end. It needs the Accessibility permission (see [Permissions](#permissions)).
 
 ## Keyboard shortcuts
 
@@ -146,14 +179,14 @@ second, without restarting anything.
 From RSnip's icon in the menu bar, choose *Record an area…* or *Record screen or window…* (or the
 same on the capture panel's Video tab, or run `rsnip --record` / `rsnip --record-screen`; Settings →
 Shortcuts gives *Record screen area* a key, see [Keyboard shortcuts](#keyboard-shortcuts)). For an
-area, RSnip shows the display the pointer is on, still, to drag over (Enter records all of it). For a
-screen or window, macOS shows its own picker, as it does for screen sharing, to choose a display or
-a window. The icon gets a red dot while recording: click it (or *Stop recording* in its menu, or run
-the command again, or take a screenshot) to finish. The recording, mouse pointer included, is saved
-to RSnip's folder in the format set in *Settings → Recording* and copied as a file, ready to paste,
-and a "Recording saved" notification says so. If macOS stops it part way through (the display
-goes, or you stop sharing from macOS's own controls), what was recorded until then is kept and the
-notification says so.
+area, RSnip shows the [picker](#the-area-picker) on every display, still, to drag over, click a
+window or take a whole display with Return. For a screen or window, macOS shows its own picker, as
+it does for screen sharing, to choose a display or a window. The icon gets a red dot while
+recording: click it (or *Stop recording* in its menu, or run the command again, or take a
+screenshot) to finish. The recording, mouse pointer included, is saved to RSnip's folder in the
+format set in *Settings → Recording* and copied as a file, ready to paste, and a "Recording saved"
+notification says so. If macOS stops it part way through (the display goes, or you stop sharing from
+macOS's own controls), what was recorded until then is kept and the notification says so.
 
 Recordings are MP4s, H.264 or H.265 at 15, 24, 30 or 60 frames a second, or GIFs (12 frames a
 second, no sound). There's no WebM on macOS. Recordings stop by themselves 30 minutes after they
@@ -202,9 +235,9 @@ notification says why.
 Closing the library leaves RSnip's icon in the menu bar. Click it to open the capture panel just
 below it, to take a screenshot or start a recording with the options that matter for it (see
 *Capture panel* in [Capturing](capturing.md#usage)). On a Mac the panel opens below the icon each
-time, wherever you dragged it before, and its Image tab has only *Open in editor* and *Save to
-folder*. While recording, clicking the icon stops the recording. Right-click it, or Control-click
-it, for its menu:
+time, wherever you dragged it before, and its Image tab has *Open in editor*, *Save to folder* and
+*Magnifier*. While recording, clicking the icon stops the recording. Right-click it, or
+Control-click it, for its menu:
 
 - *Record screen or window…*, *Record an area…* and *Scrolling capture…* (while recording,
   *Pause recording* or *Resume recording*, and *Stop recording*, instead; see [Pausing](#pausing))
@@ -222,13 +255,13 @@ the menu bar of a session signed in on the Mac itself, not, say, over SSH.
 Settings live in `~/Library/Application Support/RSnip/settings.json`, or open *Settings* from the
 library, the icon's menu or the capture panel. Crash reports are kept beside it in `crashes`, and
 the lock files and requests RSnip's windows and icon leave each other in `run`. *Settings →
-General* has the theme and the menu-bar icon's two switches; *Settings → Capture* has only *Save
-screenshots to the folder* and *Open the editor after capture*, as on Linux, since the area is
-picked on a still of the screen.
+General* has the theme and the menu-bar icon's two switches; *Settings → Capture* has *Save
+screenshots to the folder*, *Open the editor after capture* and *Show the magnifier*.
 
 Passwords and keys for *Push to* and *Descriptions* are kept in the Keychain (the login keychain,
 named "RSnip: …" in Keychain Access), never in RSnip's settings. Pushing to an SMB share uses
-Samba's `smbclient`, as on Linux, which macOS doesn't come with.
+Samba's `smbclient`, as on Linux, which macOS doesn't come with: install Homebrew's `samba`
+package (see [SMB share](destinations.md#smb-share)).
 
 When a new version is out, the library's status bar links to it; turn the check off in *Settings →
 Updates*. *Install* there (or `rsnip --update`) downloads the release's `.zip` of the app, checks it

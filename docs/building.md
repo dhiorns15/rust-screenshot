@@ -102,6 +102,10 @@ its filter:
 | The speakers, on a quiet machine: sound played in real time | `cargo test plays_the_sound_in_real_time -- --ignored` |
 | The login keychain, unlocked | `cargo test secrets -- --ignored` |
 
+Drag out (macOS) has no test to run, only a person: drag a thumbnail to a Finder window and check
+a copy arrives and the original stays; select two and drag both; drag one back onto the library and
+check nothing is added; press Esc mid-drag and check nothing happens.
+
 `recorder::sck` includes `a_minute_stays_in_step`, which records for a minute, and `for_measuring`
 (`RSNIP_RECORD_SECONDS`, `RSNIP_RECORD_FPS`, `RSNIP_RECORD_AREA`). Others measure or take a while
 rather than needing a permission: `cargo test --release encoding_speed -- --ignored --nocapture`
