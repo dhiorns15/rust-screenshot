@@ -12,4 +12,5 @@ pub mod notify;
 pub mod ocr;
 pub mod screen;
 pub mod scroll;
+pub mod share_picker;
 pub mod tray;

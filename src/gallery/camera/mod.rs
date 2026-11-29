@@ -107,7 +107,6 @@ pub struct Launch {
 impl Launch {
     /// What's being recorded, at the bottom right of which it goes unless it was last dragged
     /// somewhere in it.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn in_area(device: Option<String>, [left, top, right, bottom]: [i32; 4]) -> Launch {
         Launch { device, corner: Some((right, bottom)), area: Some([left, top, right, bottom]), recording: true }
     }
@@ -759,7 +758,6 @@ impl eframe::App for CameraBubble {
 }
 
 /// The camera bubble shown for a recording: its own process, and what it says (see `run`).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub struct Bubble {
     /// Or why it couldn't be started, to tell the user.
     process: Result<(Process, JoinHandle<()>), String>,
@@ -806,7 +804,6 @@ impl Said {
 
     /// What to tell the user once the recording is saved, if anything: why the camera isn't in it
     /// (or in all of it). `crashed` if the bubble ended by itself without saying why.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn note(&self, crashed: bool) -> Option<String> {
         let mut notes = self.notes.clone();
         match (&self.failed, self.shown) {
@@ -819,7 +816,6 @@ impl Said {
     }
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Bubble {
     /// Shows the bubble as `launch` says (Windows' recorder uses `start_for_sound`).
     #[cfg_attr(windows, allow(dead_code))]

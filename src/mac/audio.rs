@@ -275,6 +275,23 @@ pub fn microphone_permission() -> Permission {
     }
 }
 
+/// Asks macOS for the microphone if nobody has been asked yet, which shows its prompt, and waits
+/// up to `wait` for the answer (a recording that wants the microphone asks before it starts). The
+/// permission as it is then: still `NotAsked` if nobody answered in time.
+pub fn ask_for_microphone(wait: std::time::Duration) -> Permission {
+    if microphone_permission() != Permission::NotAsked {
+        return microphone_permission();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handler = block2::RcBlock::new(move |_allowed: objc2::runtime::Bool| {
+        let _ = tx.send(());
+    });
+    // SAFETY: audio is a media type it takes; the handler takes the argument it's given.
+    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media_audio(), &handler) };
+    let _ = rx.recv_timeout(wait);
+    microphone_permission()
+}
+
 fn media_audio() -> &'static NSString {
     // SAFETY: a constant AVFoundation always has.
     unsafe { AVMediaTypeAudio }.expect("AVFoundation's constants are there")
@@ -709,21 +726,16 @@ mod tests {
     }
 
     /// Asks macOS for the microphone, which shows its prompt the first time (for a person to
-    /// answer: run it by hand, once). P10 asks before a recording that wants one.
+    /// answer: run it by hand, once), as a recording that wants one does before it starts.
     #[test]
     #[ignore = "shows the microphone permission prompt"]
     fn asks_for_the_microphone() {
         if microphone_permission() != Permission::NotAsked {
             return eprintln!("asked already: {:?}", microphone_permission());
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let handler = block2::RcBlock::new(move |allowed: objc2::runtime::Bool| {
-            let _ = tx.send(allowed.as_bool());
-        });
-        // SAFETY: audio is a media type it takes; the handler takes the argument it's given.
-        unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media_audio(), &handler) };
-        let allowed = rx.recv_timeout(std::time::Duration::from_secs(300)).expect("an answer within five minutes");
-        eprintln!("allowed: {allowed}, now {:?}", microphone_permission());
+        let now = ask_for_microphone(std::time::Duration::from_secs(300));
+        assert_ne!(now, Permission::NotAsked, "an answer within five minutes");
+        eprintln!("now {now:?}");
     }
 
     /// Lists the microphones without asking the user anything, and without a microphone or the

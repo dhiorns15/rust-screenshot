@@ -247,7 +247,7 @@ fn recording_has_a_sound_card_with_the_computer_and_a_microphone() {
     let mut h = settings("settings-sound", |_| {});
     open(&mut h, Section::Recording);
     assert!(is_on(&h, "Computer sound"), "on by default");
-    assert!(h.query_by_label_contains("What the computer plays").is_some());
+    assert!(h.query_by_label_contains(if cfg!(target_os = "macos") { "What the Mac plays" } else { "What the computer plays" }).is_some());
     assert!(!is_on(&h, "Microphone"), "off by default");
     assert!(h.query_by_value("Default microphone").is_none(), "no list until the microphone is on");
 
@@ -313,8 +313,13 @@ fn sound_devices_are_looked_for_in_the_background_and_again_when_a_list_opens() 
         env.set_setting(options::RECORD_MICROPHONE.name, 1);
     });
     open(&mut h, Section::Recording);
-    // A slow sound server doesn't hold up the window, which says it's looking meanwhile.
-    for looking in ["Looking for outputs…", "Looking for microphones…"] {
+    // A slow sound server doesn't hold up the window, which says it's looking meanwhile. A Mac has
+    // no outputs to choose from.
+    #[cfg(not(target_os = "macos"))]
+    let lists = ["Looking for outputs…", "Looking for microphones…"];
+    #[cfg(target_os = "macos")]
+    let lists = ["Looking for microphones…"];
+    for looking in lists {
         assert!(h.get_by_value(looking).accesskit_node().is_disabled(), "{looking}");
     }
     assert_eq!(h.state().env.sandboxed().sound_device_lookups.len(), 1, "one look for both lists");
@@ -338,6 +343,18 @@ fn sound_devices_are_looked_for_in_the_background_and_again_when_a_list_opens() 
     assert_eq!(h.state().env.text_setting(options::RECORD_MICROPHONE_DEVICE).as_deref(), Some("headset"));
 }
 
+/// macOS records what the Mac plays, whichever output it plays to: there's only the switch.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_macs_sound_is_only_switched_on_or_off() {
+    let mut h = settings("settings-mac-sound", |env| env.sandboxed().outputs = vec![SoundDevice { id: "speakers".into(), name: "Speakers".into() }]);
+    open(&mut h, Section::Recording);
+    assert!(is_on(&h, "Computer sound"));
+    assert!(h.query_by_label_contains("What the Mac plays").is_some());
+    assert!(h.query_by_value("Default output").is_none() && h.query_by_value("Looking for outputs…").is_none(), "no output to choose");
+}
+
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn the_computers_sound_can_come_from_a_chosen_output() {
     let outputs = ["Sonar - Media", "Headphones (Arctis Nova Pro Wireless)"].map(|name| SoundDevice { id: name.to_lowercase(), name: name.into() });

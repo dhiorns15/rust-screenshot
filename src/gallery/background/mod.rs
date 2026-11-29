@@ -169,7 +169,7 @@ pub fn run(first: Option<Command>) {
     let shown = Arc::new(AtomicBool::new(true));
     // The panel's tray may come after RSnip when you sign in (GNOME's AppIndicator extension, say),
     // or go and come back: the icon goes in it whenever it's there.
-    let mut icon = match tray::spawn(tx.clone(), shown.clone(), screenshot::x11()) {
+    let mut icon = match tray::spawn(tx.clone(), shown.clone(), screenshot::scrolls()) {
         Ok(handle) => Some(handle),
         Err(e) if first.is_none() => {
             eprintln!("RSnip can't show an icon on this desktop ({e}).{}", tray::HINT);

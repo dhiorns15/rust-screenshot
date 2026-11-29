@@ -63,12 +63,6 @@ pub fn x11() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some()
 }
 
-/// Never on macOS, even when XQuartz has set `DISPLAY`: the Mac's own windows aren't X11's.
-#[cfg(target_os = "macos")]
-pub fn x11() -> bool {
-    false
-}
-
 /// Whether RSnip can scroll other apps' windows for a scrolling capture: on an X11 desktop (on
 /// Wayland an app can't), and on macOS (with the Accessibility permission, asked for then).
 pub fn scrolls() -> bool {

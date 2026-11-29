@@ -114,9 +114,14 @@ impl SoundDevices {
 pub(super) fn sound_rows(ui: &mut Ui, env: &Env, devices: &mut SoundDevices, details: bool) {
     let gif = options::RECORD_GIF.read(|name| env.setting(name));
     let detail = |text: &'static str| if gif { "GIFs have no sound" } else if details { text } else { "" };
+    // macOS records what the Mac plays without choosing an output (see `recorder::outputs`).
+    #[cfg(not(target_os = "macos"))]
+    let (computer, choose_output) = ("What the computer plays: videos, calls, alerts. With a mixer such as SteelSeries Sonar, choose the headphones it plays to", true);
+    #[cfg(target_os = "macos")]
+    let (computer, choose_output) = ("What the Mac plays: videos, calls, alerts", false);
     ui.add_enabled_ui(!gif, |ui| {
-        flag_row(ui, env, options::RECORD_SOUND, "Computer sound", detail("What the computer plays: videos, calls, alerts. With a mixer such as SteelSeries Sonar, choose the headphones it plays to"));
-        if options::RECORD_SOUND.read(|name| env.setting(name)) {
+        flag_row(ui, env, options::RECORD_SOUND, "Computer sound", detail(computer));
+        if choose_output && options::RECORD_SOUND.read(|name| env.setting(name)) {
             ui.add_space(6.0);
             output_picker(ui, env, devices);
         }

@@ -697,7 +697,7 @@ pub(super) fn mac_keys(text: &str) -> String {
 }
 
 /// Why H.265 can't be chosen.
-pub const HEVC_MISSING: &str = "Recording H.265 isn't available on macOS yet";
+pub const HEVC_MISSING: &str = "H.265 needs an encoder this Mac doesn't have";
 
 /// What reads the text in screenshots, for Settings.
 pub const TEXT_RECOGNITION: &str = "Vision";
