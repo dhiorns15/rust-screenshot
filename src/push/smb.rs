@@ -184,10 +184,10 @@ mod platform {
     /// What's said when there's no smbclient on the PATH.
     #[cfg(not(target_os = "macos"))]
     const MISSING: &str = "SMB needs Samba's smbclient: install the smbclient package (samba-client on Fedora)";
-    /// macOS has no smbclient of its own; Homebrew's samba package puts one in Homebrew's bin folder,
-    /// which a terminal Homebrew is set up in has on its PATH, but an app opened from Finder may not.
+    /// macOS has no smbclient of its own; Homebrew's samba package puts one in Homebrew's bin folder
+    /// (see `program`).
     #[cfg(target_os = "macos")]
-    const MISSING: &str = "SMB needs Samba's smbclient, which macOS doesn't come with: install Homebrew's samba package (RSnip looks for smbclient in the folders on its PATH)";
+    const MISSING: &str = "SMB needs Samba's smbclient, which macOS doesn't come with: install Homebrew's samba package";
 
     /// smbclient's complaint, as advice where it's a usual one.
     pub(super) fn explain(out: Option<&str>) -> String {
@@ -212,7 +212,19 @@ mod platform {
     }
 
     fn program() -> Option<PathBuf> {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|dir| dir.join("smbclient")).find(|p| p.is_file())
+        in_folders(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain(MORE_FOLDERS.iter().map(PathBuf::from)))
+    }
+
+    /// Where smbclient may be besides the folders on the PATH. An app opened from Finder, or started
+    /// at sign-in, has only macOS's own folders on its PATH, and Homebrew's aren't among them.
+    #[cfg(target_os = "macos")]
+    const MORE_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+    #[cfg(not(target_os = "macos"))]
+    const MORE_FOLDERS: [&str; 0] = [];
+
+    /// smbclient in the first of `folders` that has it.
+    fn in_folders(folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+        folders.map(|dir| dir.join("smbclient")).find(|p| p.is_file())
     }
 }
 
