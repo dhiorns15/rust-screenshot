@@ -222,9 +222,10 @@ page. **Done when:** an older local bundle updates itself from a test release.
 - **P5:** built, reviewed. Pull request #21, stacked on #19 (`macos/p5-player`). Sound uses
   `AVAudioEngine`, not `AVPlayer` (main-thread only). Adds the `objc2-core-media` feature to
   `objc2-av-foundation`.
-- **`macos/integration`** (local only, worktree `.claude/worktrees/integration`, tip 515115c): P0 +
-  P1 + P2 + P3 + P4 + P5 + P7 merged, no conflicts, clippy clean, 638 tests pass. Later packages
-  branch from it until the pull requests merge; then they are rebased onto `main`.
+- **`macos/integration`** (pushed to origin, worktree `.claude/worktrees/integration`): every
+  package built so far is merged into it (P0–P9, P12, P13 and the follow-ups; see the end of this
+  section for the latest). Later packages branch from it until the pull requests merge; then they
+  are rebased onto `main`.
 - **P13:** built, reviewed (install path read line by line), branch `macos/p13-self-update` pushed
   for CI. No pull request yet: it sits on the integration branch, so it is opened against `main`
   (rebased) once #15–#21 have merged. Its certificate-signed branch is tested only with canned
@@ -250,7 +251,8 @@ page. **Done when:** an older local bundle updates itself from a test release.
   build under load). Untested: a browser, Terminal and Finder; natural scrolling turned on; Esc
   mid-way. The tray menu's scrolling entry needs one line in `background/mod.rs`
   (`screenshot::x11()` → `screenshot::scrolls()`), to do when P8 lands.
-- **P6, P8:** building from the integration branch, with the owner at the Mac.
+- **P6, P8:** built, reviewed, branches `macos/p6-camera` and `macos/p8-menu-bar` pushed, CI green
+  on all three systems, merged into integration; pull requests after the merges.
 - **Waiting for the owner at the Mac** (screen locked since about 13:30): P6 camera (permission
   prompt), P8 menu-bar icon (has to be seen), P12 scrolling capture (Accessibility prompt), the
   microphone half of P9, and every hands-on check listed in the pull requests.
@@ -274,6 +276,23 @@ page. **Done when:** an older local bundle updates itself from a test release.
   with the rustup targets installed, `clang` as the C compiler with a few stub headers, and a
   stand-in for `lib.exe`). It proves they compile warning-free, not that they behave the same.
   Scripts: `lcheck.sh` and `wcheck.sh` in this session's scratchpad.
+- **P9 finished (second session):** the hosted Mac once recorded 64 ticks with only 62 frames in
+  the file or counted. Fixed in `8742560` on `macos/p9-recorder`: a repeat asked for before the
+  first frame did nothing and wasn't counted (it counts as dropped now); a frame dropped because
+  the encoder was busy is still the one repeated next; dropped sound has its own count
+  (`Mp4::dropped_sound`) instead of being added to the frames'. The failure never reproduced here
+  (23 runs under load), so the cause on the hosted Mac is not proven; the test's message now says
+  where the frames in the file are, should it fail again. The hosted Mac then passed 4 runs of 4.
+  Merged into integration.
+- **P5 fix found on the way (`bfd4cb3`, pushed to #21, merged into integration):** `AVAudioEngine`
+  throws an Objective-C exception when the Mac's sound output isn't running ("player did not see an
+  IO cycle"), which ended the library when a recording with sound was played, and ended the whole
+  test run at `player::avf::tests::plays_the_sound`. The sound's thread catches it and says why
+  (`player::avf::caught`). Adds objc2's `exception` feature (one small crate,
+  `objc2-exception-helper`). Other packages that drive `AVAudioEngine` or AppKit off the main
+  thread can use the same `objc2::exception::catch`.
+- **P11:** building on `macos/p11-hotkeys` from integration at `ae4c383`.
+- **P10:** next, from integration once P9 is in; then P14.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
 

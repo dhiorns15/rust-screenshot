@@ -584,7 +584,8 @@ struct Written {
     /// Frames put in, one a tick (the tests check them).
     #[cfg_attr(not(test), allow(dead_code))]
     frames: u64,
-    /// Ticks without a frame because the encoder wasn't ready for it, or the recorder had to skip.
+    /// Ticks without a frame in the file: the encoder wasn't ready for it, there was no picture yet
+    /// to repeat, or the recorder had to skip.
     #[cfg_attr(not(test), allow(dead_code))]
     dropped: u64,
     /// Ticks with a new frame, rather than the last one again.
@@ -1138,11 +1139,23 @@ mod tests {
         assert_eq!((movie.width, movie.height), (200, 150));
         // About two seconds, however busy the Mac (it's stopped two seconds after it started).
         assert!((55..=75).contains(&written.frames), "{} frames", written.frames);
-        assert_eq!(movie.frames() as u64 + written.dropped, written.frames, "a frame a tick, but those dropped");
+        let shown = movie.shown();
+        // Should a frame be neither in the file nor counted, where: after which frames the next
+        // comes more than a frame later (which is right where one was dropped).
+        let gaps: Vec<(usize, f64)> = shown[0].windows(2).enumerate().filter(|(_, w)| w[1] - w[0] > 0.04).map(|(i, w)| (i, w[1] - w[0])).collect();
+        assert_eq!(
+            movie.frames() as u64 + written.dropped,
+            written.frames,
+            "a frame a tick, but those dropped: {} in the file from {:?} s to {:?} s, {} dropped, {} of the ticks' frames new, gaps {gaps:?}",
+            movie.frames(),
+            shown[0].first(),
+            shown[0].last(),
+            written.dropped,
+            written.changed
+        );
         let length = movie.duration();
         assert!(length.abs_diff(Duration::from_nanos(Steady::new(30).tick(written.frames) as u64)) <= Duration::from_millis(34), "{length:?} for {} frames", written.frames);
         assert!(movie.has_sound());
-        let shown = movie.shown();
         let sound_end = shown[1].last().unwrap() + 1024.0 / encode::AUDIO_RATE as f64;
         assert!((sound_end - length.as_secs_f64()).abs() < 0.05, "the sound lasts until {sound_end} s, the picture {length:?}");
         assert!(movie.keyframes().iter().any(|k| k.abs_diff(Duration::from_secs(1)) < Duration::from_millis(40)), "a keyframe at 1 s: {:?}", movie.keyframes());
