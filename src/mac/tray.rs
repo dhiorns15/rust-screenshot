@@ -236,8 +236,13 @@ define_class!(
 
         #[unsafe(method(chose:))]
         fn chose(&self, sender: &NSMenuItem) {
+            let ivars = self.ivars();
             if let Ok(which) = usize::try_from(sender.tag()) {
-                self.ivars().behaviour.chose(which);
+                ivars.behaviour.chose(which);
+            }
+            // What it says may have changed with it (a recording paused, say).
+            if let Some(button) = ivars.item.button(self.mtm()) {
+                button.setToolTip(Some(&NSString::from_str(ivars.behaviour.tool_tip(ivars.recording.get()))));
             }
         }
     }
