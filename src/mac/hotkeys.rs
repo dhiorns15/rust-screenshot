@@ -43,13 +43,14 @@ pub fn start(read: impl Fn() -> Table + Send + 'static, scroll: bool, pressed: i
             while events.try_recv().is_ok() {}
             let mut held: Option<Vec<(Action, u32)>> = None;
             let mut by_id = BTreeMap::new();
-            let mut checked = Instant::now() - CHECK;
+            let mut checked: Option<Instant> = None;
             loop {
-                if checked.elapsed() >= CHECK {
-                    checked = Instant::now();
+                if checked.is_none_or(|at| at.elapsed() >= CHECK) {
+                    checked = Some(Instant::now());
                     let wanted = wanted(&read(), scroll);
                     if held.as_ref() != Some(&wanted) {
-                        by_id = wanted.iter().filter_map(|&(action, key)| Some((hotkey(key)?.id(), (action, key)))).collect();
+                        // A key set twice (by hand) is the first action's, as macOS refuses it the second time.
+                        by_id = wanted.iter().rev().filter_map(|&(action, key)| Some((hotkey(key)?.id(), (action, key)))).collect();
                         let to_hold = wanted.clone();
                         if tray::on_main(move |mtm| hold(mtm, &to_hold)).is_err() {
                             return;
@@ -61,7 +62,7 @@ pub fn start(read: impl Fn() -> Table + Send + 'static, scroll: bool, pressed: i
                     Err(TryRecvError::Empty) => {}
                     _ => return,
                 }
-                let wait = CHECK.saturating_sub(checked.elapsed());
+                let wait = CHECK.saturating_sub(checked.map_or(CHECK, |at| at.elapsed()));
                 match events.recv_timeout(wait) {
                     Ok(event) if event.state == HotKeyState::Pressed => {
                         if let Some(&(action, key)) = by_id.get(&event.id) {
@@ -109,8 +110,9 @@ fn hold(_mtm: MainThreadMarker, wanted: &[(Action, u32)]) {
     HELD.with(|held| {
         let mut held = held.borrow_mut();
         if let Some((manager, keys)) = held.as_mut() {
-            let _ = manager.unregister_all(keys);
-            keys.clear();
+            for hotkey in keys.drain(..) {
+                let _ = manager.unregister(hotkey);
+            }
         }
         if wanted.is_empty() {
             // Dropping it takes its handler out of AppKit's events.
