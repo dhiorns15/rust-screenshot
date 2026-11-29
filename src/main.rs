@@ -1,9 +1,9 @@
 //! RSnip: a small open-source Snagit-style screenshot tool.
 //!
-//! On Windows it's the full app (see `win_main.rs`). Elsewhere it has the screenshot library and
-//! editor, `rsnip [file]`, and takes screenshots and recordings from the background icon (see
-//! `gallery::background`), with scrolling captures on X11 and the camera's bubble (`rsnip --camera`),
-//! but not pins.
+//! On Windows it's the full app (see `win_main.rs`). On Linux and macOS it has the screenshot
+//! library and editor, `rsnip [file]`, and takes screenshots and recordings from the background
+//! icon (see `gallery::background`), with scrolling captures on macOS and X11 and the camera's
+//! bubble (`rsnip --camera`), but not pins. What macOS does its own way is in `mac`.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

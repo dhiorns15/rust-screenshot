@@ -1,10 +1,11 @@
-//! RSnip in the background on Linux: an icon in the top bar or panel (a StatusNotifierItem, which
-//! Ubuntu's GNOME, KDE and most panels show) for recording the screen, scrolling captures (on X11)
-//! and opening the library, Settings and the screenshots folder, that stays when the library is
-//! closed. `rsnip --tray` runs it, and the library starts it (see `platform::start_tray`);
-//! `rsnip --tray-quit` or Settings stops it. `rsnip --record` asks it to record, and
-//! `rsnip --region` and the like to take a screenshot (see `screenshot`), starting it, without an
-//! icon if need be.
+//! RSnip in the background on Linux and macOS: an icon for recording the screen, scrolling
+//! captures (on X11 and macOS) and opening the library, Settings and the screenshots folder, that
+//! stays when the library is closed. On Linux it's in the top bar or panel (a StatusNotifierItem,
+//! which Ubuntu's GNOME, KDE and most panels show; see `tray_linux`), on macOS in the menu bar,
+//! where it holds RSnip's keyboard shortcuts too (see `tray_mac`). `rsnip --tray` runs it, and the
+//! library starts it (see `platform::start_tray`); `rsnip --tray-quit` or Settings stops it.
+//! `rsnip --record` asks it to record, and `rsnip --region` and the like to take a screenshot (see
+//! `screenshot`), starting it, without an icon if need be.
 
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::collections::HashMap;

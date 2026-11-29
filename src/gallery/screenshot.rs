@@ -1,9 +1,10 @@
-//! Screenshots on Linux: `rsnip --full`, `--region`, `--text`, `--last` and (on X11) `--scroll`, as
-//! on Windows. The desktop's screenshot portal takes the screenshot (see `portal::screenshot`;
-//! `grab` for when it won't), RSnip's own picker
-//! (see `pick_area`) chooses the part of it, and the result is copied, saved and opened in the
-//! editor as Settings says. The background icon's process does it all (see `background`): on Linux
-//! the clipboard only holds what was copied for as long as the process that copied it lives.
+//! Screenshots on Linux and macOS: `rsnip --full`, `--region`, `--text`, `--last` and (on X11 and
+//! macOS) `--scroll`, as on Windows. On Linux the desktop's screenshot portal takes the screenshot
+//! (see `portal::screenshot`; `grab` for when it won't), on macOS ScreenCaptureKit (see
+//! `mac::screen`); RSnip's own picker (see `pick_area`) chooses the part of it, and the result is
+//! copied, saved and opened in the editor as Settings says. The background icon's process does it
+//! all (see `background`): on Linux the clipboard only holds what was copied for as long as the
+//! process that copied it lives.
 
 use std::path::{Path, PathBuf};
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -38,7 +39,7 @@ pub enum Mode {
     Text,
     /// The region picked last time.
     Last,
-    /// A region scrolled to its end, as one tall image (X11 only; see `scroll`).
+    /// A region scrolled to its end, as one tall image (on X11 and macOS; see `scrolled`).
     Scroll,
 }
 
