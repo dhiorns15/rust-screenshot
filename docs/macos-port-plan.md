@@ -405,8 +405,11 @@ page. **Done when:** an older local bundle updates itself from a test release.
   not `mp4.rs`), trimmed, saved as a GIF. Bring-in takes macOS's screen recordings too, but only
   once the file is finished (its boxes add up, it has a `moov`, not fragmented): macOS writes
   nothing while the screen is still, so the modified time alone would move one mid-recording.
-  "Screen Recording …" files count as recordings for clean-up and Move them here. Not tried on
-  a real macOS screen recording (none on this Mac): only on AVFoundation's and `avconvert`'s.
+  "Screen Recording …" files count as recordings for clean-up and Move them here. Tried since
+  on a real one (`screencapture -V 4`, 2 MB, no sound; the command doesn't mark its file, so
+  the mark was put on by hand): bring-in moved it from the Desktop of a throwaway home folder
+  into RSnip's, the library listed it with its first frame, and it played to its end. Not tried
+  on a real one: trimming, saving as a GIF, one with sound, and one Shift-Command-5 marked.
 - **Trimming fault found by E5 and fixed in shared `mp4.rs`:** a cut dropped the AAC roll sample
   group (`sgpd`/`sbgp`) that AVFoundation writes, so every trimmed macOS recording played its
   sound 44 ms early. A cut keeps a sound track's roll group now; a source without one cuts
@@ -490,6 +493,33 @@ page. **Done when:** an older local bundle updates itself from a test release.
   `crash::tests::crash_child` are that test's own, made on purpose.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
+
+## The hands-on pass: what's left for a person, in one list
+
+Gathered from the entries above, to go through at the Mac, best in a built `RSnip.app`
+(`installer/macos/build.sh`), which macOS asks for its permissions afresh (the terminal's don't
+count for it).
+
+1. **Permissions, first run:** the prompts for Screen Recording, the camera, the microphone and
+   Accessibility (scrolling capture), and what RSnip says when each is refused.
+2. **The picker:** drag accuracy at the edges, Esc and Return, clicking a window, M. With a second
+   display: the picker on both at once, Esc, Return and M after moving to the other one, and an
+   area picked on the second (a screenshot, a recording and a scrolling capture).
+3. **Recording:** dragging an area; `--record-screen` and macOS's picker (a display, a window);
+   the camera's bubble and where it lands; recording from the icon's menu and from the capture
+   panel; `--record` with no icon running; pausing from the icon's menu. The microphone: the
+   ignored tests `asks_for_the_microphone`, `records_the_microphone` and
+   `mixes_the_microphone_with_the_macs_sound`.
+4. **Shortcuts:** setting one in Settings, re-using a key that's already a shortcut, and
+   Shift-Command-2 itself.
+5. **The menu-bar icon** as it looks, its menu, the capture panel (with its new *Magnifier*).
+6. **Platform services:** the open panels (a folder, a watermark picture), and *Start when you
+   sign in* across a sign-out.
+7. **Pin:** pinching, dragging it about, Command-C, other Spaces.
+8. **Drag out:** Esc mid-drag, into Mail, Messages and a browser.
+9. **`.mov`:** a Shift-Command-5 recording with sound, brought in, trimmed and saved as a GIF.
+10. **The rest of "End-to-end verification"** below: a push with a Keychain password, an update
+    from a previous build.
 
 ## Order and parallelism
 
