@@ -460,6 +460,9 @@ pub fn drag_files(paths: &[PathBuf]) -> Result<(), String> {
 /// Pictures can be pinned to the screen (see `gallery::pin`).
 pub const PIN: bool = true;
 
+/// The area picker has a magnifier (see `pick_area`), which Settings can start hidden.
+pub const MAGNIFIER: bool = true;
+
 /// Pins `img` (the editor's picture, as edited, which is in no file): it's written to a file in
 /// the runtime folder, which the pin deletes once it has read it.
 pub fn pin(img: &image::RgbaImage) -> Result<(), String> {

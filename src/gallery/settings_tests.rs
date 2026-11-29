@@ -79,7 +79,14 @@ fn linux_capture_settings_are_saving_and_the_editor() {
     open(&mut h, Section::Capture);
     assert!(is_on(&h, "Save screenshots to the folder"));
     assert!(!is_on(&h, "Open the editor after capture"));
-    assert!(h.query_by_label("Show the magnifier").is_none() && h.query_by_label("Hide RSnip while capturing").is_none());
+    assert!(h.query_by_label("Hide RSnip while capturing").is_none());
+    // macOS's picker has a magnifier, Linux's none.
+    assert_eq!(h.query_by_role_and_label(eframe::egui::accesskit::Role::CheckBox, "Show the magnifier").is_some(), super::platform::MAGNIFIER);
+    if super::platform::MAGNIFIER {
+        assert!(is_on(&h, "Show the magnifier"), "on by default");
+        toggle(&mut h, "Show the magnifier");
+        assert_eq!(h.state().env.setting(options::SHOW_MAGNIFIER.name), Some(0));
+    }
 }
 
 #[test]

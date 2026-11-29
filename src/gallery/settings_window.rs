@@ -376,12 +376,17 @@ impl SettingsApp {
             }
             ui.separator();
             self.flag_row(ui, options::OPEN_EDITOR, "Open the editor after capture", "Every capture opens straight in the editor");
-            // On Linux the area is picked on a still of the screen, and Recording has its own Hide.
+            // Windows' overlay and macOS's picker have a magnifier; Linux's picker has none.
+            if self.env.tray_app || platform::MAGNIFIER {
+                // macOS's says where the pixel is, not its colour.
+                let says = if cfg!(target_os = "macos") { "Zoomed pixels and their position by the pointer. Press M while picking an area to show or hide it" } else { "Zoomed pixels, position and colour by the cursor. Press M while selecting to show or hide it" };
+                ui.separator();
+                self.flag_row(ui, options::SHOW_MAGNIFIER, "Show the magnifier", says);
+            }
+            // On Linux and macOS Recording has its own Hide.
             if !self.env.tray_app {
                 return;
             }
-            ui.separator();
-            self.flag_row(ui, options::SHOW_MAGNIFIER, "Show the magnifier", "Zoomed pixels, position and colour by the cursor. Press M while selecting to show or hide it");
             ui.separator();
             self.flag_row(ui, options::HIDE_WHILE_CAPTURING, "Hide RSnip while capturing", "The library and Settings step aside during a capture or recording, and come back after");
         });

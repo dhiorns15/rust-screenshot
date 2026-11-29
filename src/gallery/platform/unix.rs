@@ -747,6 +747,10 @@ pub fn local_time(t: SystemTime) -> (i32, u32, u32, u32, u32) {
 #[cfg(not(target_os = "macos"))]
 pub const PIN: bool = false;
 
+/// Linux's area picker has no magnifier.
+#[cfg(not(target_os = "macos"))]
+pub const MAGNIFIER: bool = false;
+
 #[cfg(not(target_os = "macos"))]
 pub fn pin(_img: &RgbaImage) -> Result<(), String> {
     Err(NOT_HERE.into())

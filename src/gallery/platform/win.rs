@@ -33,6 +33,9 @@ pub const DRAG_OUT: bool = true;
 /// Pictures can be pinned to the screen (see `crate::pin`).
 pub const PIN: bool = true;
 
+/// The selection overlay has a magnifier (see `crate::overlay`), which Settings can start hidden.
+pub const MAGNIFIER: bool = true;
+
 /// True if this is the only library window; otherwise brings the existing one to the front.
 /// True if this is the only window of its kind (`name`, e.g. "Gallery"); otherwise brings the
 /// existing one (found by `title`) to the front.

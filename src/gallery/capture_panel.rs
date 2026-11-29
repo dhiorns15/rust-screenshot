@@ -627,9 +627,11 @@ impl CapturePanel {
     fn image_switches(&mut self, ui: &mut Ui) {
         settings_rows::flag_row(ui, &self.env, options::OPEN_EDITOR, "Open in editor", "");
         settings_rows::flag_row(ui, &self.env, options::SAVE_TO_FOLDER, "Save to folder", "");
-        // On Linux the area is picked on a still of the screen.
-        if self.env.tray_app {
+        // Windows' overlay and macOS's picker have a magnifier; Linux's picker has none.
+        if self.env.tray_app || platform::MAGNIFIER {
             settings_rows::flag_row(ui, &self.env, options::SHOW_MAGNIFIER, "Magnifier", "");
+        }
+        if self.env.tray_app {
             settings_rows::flag_row(ui, &self.env, options::HIDE_WHILE_CAPTURING, "Hide RSnip while capturing", "");
         }
     }

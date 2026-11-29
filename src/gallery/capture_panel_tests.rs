@@ -289,7 +289,9 @@ fn linux_has_no_magnifier_or_hiding_to_change() {
     let h = linux_panel("panel-linux-switches", |_| {});
     assert!(h.query_by_role_and_label(Role::CheckBox, "Save to folder").is_some());
     assert!(h.query_by_role_and_label(Role::CheckBox, "Open in editor").is_some());
-    assert!(h.query_by_label("Magnifier").is_none() && h.query_by_label("Hide RSnip while capturing").is_none());
+    assert!(h.query_by_label("Hide RSnip while capturing").is_none());
+    // macOS's picker has a magnifier, Linux's none.
+    assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Magnifier").is_some(), super::platform::MAGNIFIER);
 }
 
 #[test]
