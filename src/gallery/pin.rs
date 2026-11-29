@@ -21,7 +21,8 @@ use super::env::Env;
 use super::platform;
 use super::theme::ACCENT;
 
-pub const TITLE: &str = "RSnip pin";
+#[cfg(target_os = "macos")]
+const TITLE: &str = "RSnip pin";
 /// What follows the file to say it's the pin's, to delete once read (see `read`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const TEMPORARY: &str = "--temporary";
