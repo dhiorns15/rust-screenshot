@@ -515,7 +515,8 @@ mod tests {
     #[test]
     fn says_how_to_allow_screen_recording_when_macos_refuses() {
         let said = crate::mac::screen::refused();
-        assert!(said.contains("Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Screen & System Audio Recording."), "{said}");
+        let pane = crate::mac::screen::pane();
+        assert!(said.contains(&format!("Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > {pane}.")), "{said}");
     }
 
     #[cfg(target_os = "macos")]
