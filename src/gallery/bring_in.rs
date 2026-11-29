@@ -94,8 +94,11 @@ fn finished(path: &Path) -> bool {
             return false;
         }
         if &head[4..8] == b"moov" {
-            let mut moov = vec![0u8; (size - header).min(MAX_INDEX) as usize];
-            if size - header > MAX_INDEX || file.read_exact(&mut moov).is_err() || fragmented(&moov) {
+            if size - header > MAX_INDEX {
+                return false;
+            }
+            let mut moov = vec![0u8; (size - header) as usize];
+            if file.read_exact(&mut moov).is_err() || fragmented(&moov) {
                 return false;
             }
             index = true;

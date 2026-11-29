@@ -245,8 +245,10 @@ fn has_sound(path: &Path) -> bool {
 
 /// What `work` came to, or what it threw: `AVAudioEngine` throws an Objective-C exception rather
 /// than failing when the Mac's sound output isn't running ("player did not see an IO cycle") or has
-/// a form it can't play to, and Rust ends the program when one reaches it. What `work` had made is
-/// dropped as the exception passes.
+/// a form it can't play to, and Rust ends the program when one reaches it. (The readers are said
+/// to throw too, for settings a track can't be read with: the picture and what `info` asks are
+/// caught as well, as any file can turn up in the library.) What `work` had made is dropped as the
+/// exception passes.
 fn caught<R>(work: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
     match objc2::exception::catch(std::panic::AssertUnwindSafe(work)) {
         Ok(result) => result,

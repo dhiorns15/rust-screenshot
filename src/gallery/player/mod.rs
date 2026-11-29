@@ -60,8 +60,9 @@ impl Kind {
     }
 
     /// Trimming copies frames as they are, which RSnip can do for these (see `mp4` and `trim_gif`).
-    /// Not a QuickTime movie: AVFoundation plays the sound of one cut that way 44 ms early, as it
-    /// does an AVFoundation MP4's (the cut leaves out the AAC sound's roll group, `sgpd`/`sbgp`).
+    /// Not QuickTime movies: AVFoundation plays the sound of one cut that way 44 ms early, as it
+    /// does an AVFoundation MP4's (the cut leaves out the AAC sound's roll group, `sgpd` and
+    /// `sbgp`; see `avf::tests::a_cut_keeps_the_sound_in_step`).
     pub fn can_trim(self) -> bool {
         !matches!(self, Kind::WebM | Kind::Mov)
     }
