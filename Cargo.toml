@@ -102,7 +102,9 @@ x11rb = { version = "0.14", features = ["xtest"] }
 # src/mac), the Keychain, and global shortcuts. objc2 0.6 and the 0.3 framework crates are the ones
 # arboard and eframe already use (winit 0.30 brings its own objc2 0.5 besides).
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
+# With its way of catching what AppKit and AVFoundation throw (the player's sound, see
+# `player::avf::caught`), which would otherwise end RSnip.
+objc2 = { version = "0.6", features = ["exception"] }
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2-foundation = "0.3"
@@ -113,7 +115,8 @@ objc2-core-media = "0.3"
 objc2-core-video = "0.3"
 objc2-core-audio-types = "0.3"
 objc2-screen-capture-kit = "0.3"
-objc2-av-foundation = "0.3"
+# With its CoreMedia types, for the player's readers (time ranges, sample buffers).
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
 objc2-avf-audio = "0.3"
 objc2-vision = "0.3"
 objc2-user-notifications = "0.3"
