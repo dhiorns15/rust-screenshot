@@ -222,6 +222,12 @@ impl Steady {
         }
         last.max(i)
     }
+
+    /// The first tick shown at or after `at`.
+    fn at_or_after(&self, at: i64) -> u64 {
+        // A tick's time is rounded down, so this is the first whose exact time isn't before `at`.
+        (at.max(0) as u128 * self.fps as u128).div_ceil(1_000_000_000) as u64
+    }
 }
 
 /// The frames that have come and wait for their tick, each with when it was shown, oldest first.
@@ -277,22 +283,27 @@ impl PauseSwitch {
     /// Pauses it from now, or carries on with it from now. Pausing what's paused, or carrying on
     /// with what isn't, changes nothing.
     pub fn set_paused(&self, paused: bool) {
-        self.set_paused_at(paused, audio::host_now());
+        self.set_paused_at(paused, audio::host_now);
     }
 
-    fn set_paused_at(&self, paused: bool, at: i64) {
+    /// `set_paused`, from the time `now` gives, which is read while nothing else can read the
+    /// switch (see `read`).
+    fn set_paused_at(&self, paused: bool, now: impl FnOnce() -> i64) {
         let mut asked = self.asked.lock().unwrap();
         if asked.paused != paused {
-            *asked = Asked { paused, at };
+            *asked = Asked { paused, at: now() };
         }
     }
 
     pub fn paused(&self) -> bool {
-        self.asked().paused
+        self.read().0.paused
     }
 
-    fn asked(&self) -> Asked {
-        *self.asked.lock().unwrap()
+    /// What it was last asked, and the time it was read at (on the host clock): it was asked
+    /// nothing else before then, so whether the recording was paused is settled up to then.
+    fn read(&self) -> (Asked, i64) {
+        let asked = self.asked.lock().unwrap();
+        (*asked, audio::host_now())
     }
 }
 
@@ -317,10 +328,6 @@ impl Pauses {
         if let Some(since) = self.since.take() {
             self.done.push((since, at.max(since)));
         }
-    }
-
-    fn paused(&self) -> bool {
-        self.since.is_some()
     }
 
     /// How long the finished pauses lasted in all: how much later than the recording's start the
@@ -747,10 +754,12 @@ struct Written {
 /// and the file's finished.
 ///
 /// While `pause` says so, it gives `out` nothing: the clock stops at the first tick at or after
-/// when it was paused, and carries on from that tick once it isn't, counting from as much later as it was
-/// paused (see `Pauses::removed`). The sound from the pause is left out, whenever it comes, and
-/// the sound from either side of it is put together (see `Pauses::keep`). Stopped while it's
-/// paused, the file ends where it was paused.
+/// when it was paused, and carries on from that tick once it isn't, counting from as much later
+/// as it was paused (see `Pauses::removed`). The sound from the pause is left out, whenever it
+/// comes, and the sound from either side of it is put together (see `Pauses::keep`). To know
+/// which sound is from a pause, a pause is put down as soon as it's asked for, at the tick it'll
+/// begin at, and sound goes into the mix only once the switch has been read since it ended (see
+/// `settled`). Stopped while it's paused, the file ends where it was paused.
 fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, zero: i64, pause: Arc<PauseSwitch>) -> Result<Written, String> {
     let steady = Steady::new(fps);
     let mut mixer = Mixer::new(2);
@@ -758,28 +767,46 @@ fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, 
     let mut notes = Vec::new();
     let (mut i, mut skipped, mut changed) = (0u64, 0u64, 0u64);
     let mut pauses = Pauses::default();
+    // The tick the pause under way begins at, from when it's asked for (it may be still to come).
+    let mut paused_from: Option<u64> = None;
+    // Sound that's come, but not yet been put in the mix, as it isn't settled whether it's from a
+    // pause until the switch has been read since it ended (see `settled`).
+    let mut waiting = Vec::new();
     // The sound is the thing that can go wrong without spoiling the picture: it goes on without.
     let lost = |e: String| format!("{}. The rest of the recording has no sound.", e.trim_end_matches('.'));
     loop {
         // What the steady clock counts from, on the host clock.
         let start = zero + pauses.removed();
+        let paused = paused_from.is_some_and(|from| i >= from);
         let stop_at = feed.stop_at.load(Ordering::Relaxed);
         // At least one frame, so even a recording stopped at once is a file. One stopped while it's
         // paused ends where it was paused.
-        if i > 0 && (steady.tick(i) >= stop_at - start || (pauses.paused() && stop_at < i64::MAX)) {
+        if i > 0 && (steady.tick(i) >= stop_at - start || (paused && stop_at < i64::MAX)) {
             break;
         }
-        let asked = pause.asked();
-        if let Some(since) = pauses.since {
-            if !asked.paused {
-                pauses.resume(asked.at.max(since));
+        let (asked, read) = pause.read();
+        match paused_from {
+            // Paused from the first tick at or after it was asked to be, and never before the first
+            // frame. That's known from now, so the sound from then on is left out as it comes.
+            None if asked.paused => {
+                let from = steady.at_or_after(asked.at - start).max(i).max(1);
+                paused_from = Some(from);
+                pauses.pause(start + steady.tick(from));
+            }
+            // Carries on: the clock counts from as much later as it was paused.
+            Some(_) if !asked.paused => {
+                pauses.resume(asked.at);
+                paused_from = None;
                 continue;
             }
-            // The sound still comes: what's from before the pause is mixed as it settles (the
-            // recording's time stands at the tick it stopped at), and what's from the pause is
-            // left out.
+            _ => {}
+        }
+        if paused {
+            // The sound still comes: what's from before the pause is mixed as it settles, the
+            // recording's time standing at the tick it stopped at.
             if let Some(pieces) = &sound {
-                if let Err(e) = mix(&mut out, &mut mixer, pieces, &pauses, zero, steady.tick(i)) {
+                let ready = settled(pieces, &mut waiting, read);
+                if let Err(e) = mix(&mut out, &mut mixer, ready, &pauses, zero, steady.tick(i)) {
                     notes.push(lost(e));
                     sound = None;
                 }
@@ -794,17 +821,16 @@ fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, 
             std::thread::sleep(Duration::from_nanos((due - now).min(20_000_000) as u64));
             continue;
         }
-        let next = steady.next(i, now);
+        // Skipping ahead stops where a pause begins.
+        let next = steady.next(i, now).min(paused_from.unwrap_or(u64::MAX));
         skipped += next - i;
         i = next;
-        // Paused from the first tick at or after it was asked to be, and never before the first
-        // frame.
-        if asked.paused && i > 0 && steady.tick(i) >= asked.at - start {
-            pauses.pause(start + steady.tick(i));
+        if paused_from == Some(i) {
             continue;
         }
         if let Some(pieces) = &sound {
-            if let Err(e) = mix(&mut out, &mut mixer, pieces, &pauses, zero, now) {
+            let ready = settled(pieces, &mut waiting, read);
+            if let Err(e) = mix(&mut out, &mut mixer, ready, &pauses, zero, now) {
                 notes.push(lost(e));
                 sound = None;
             }
@@ -824,6 +850,10 @@ fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, 
     // sources still send until they're stopped.
     let end = steady.tick(i);
     if let Some(pieces) = sound {
+        // The switch isn't read again: whether it was paused is as it's known now.
+        for piece in waiting {
+            hear(&mut mixer, &pauses, zero, &piece);
+        }
         let until = Instant::now() + LAST_SOUND;
         while let Ok(piece) = pieces.recv_timeout(until.saturating_duration_since(Instant::now())) {
             hear(&mut mixer, &pauses, zero, &piece);
@@ -842,10 +872,21 @@ fn run(mut out: Out, feed: Arc<Feed>, sound: Option<Receiver<Piece>>, fps: u32, 
     Ok(Written { frames: i, dropped, changed, paused: Duration::from_nanos(pauses.removed() as u64), notes })
 }
 
-/// Puts the sound that's come into the mix, and gives `out` what's settled by `now` (on the
-/// recording's timeline, in nanoseconds).
-fn mix(out: &mut Out, mixer: &mut Mixer, pieces: &Receiver<Piece>, pauses: &Pauses, zero: i64, now: i64) -> Result<(), String> {
-    for piece in pieces.try_iter() {
+/// The sound that's come on `pieces` or was `waiting`, and ended by `read`, when the pause switch
+/// was read: whether any of it is from a pause is settled. The rest waits for the switch to be read
+/// again (a few milliseconds, which the mixer allows for: see `audio::SLACK`).
+fn settled(pieces: &Receiver<Piece>, waiting: &mut Vec<Piece>, read: i64) -> Vec<Piece> {
+    waiting.extend(pieces.try_iter());
+    let lasts = |p: &Piece| (p.samples.len() / encode::AUDIO_CHANNELS as usize) as i64 * 1_000_000_000 / encode::AUDIO_RATE as i64;
+    let (ready, later) = std::mem::take(waiting).into_iter().partition(|p| p.at + lasts(p) <= read);
+    *waiting = later;
+    ready
+}
+
+/// Puts `ready` into the mix, and gives `out` what's settled by `now` (on the recording's timeline,
+/// in nanoseconds).
+fn mix(out: &mut Out, mixer: &mut Mixer, ready: Vec<Piece>, pauses: &Pauses, zero: i64, now: i64) -> Result<(), String> {
+    for piece in ready {
         hear(mixer, pauses, zero, &piece);
     }
     match mixer.take(audio::frames(now)) {
@@ -1179,7 +1220,7 @@ fn test_source(feed: &Feed, sound: Sender<Piece>, size: (u32, u32), stop: &std::
         if n % 4 == 0 {
             feed.frame(at, test_frame(size, n / 4)?);
         }
-        let asked = pause.asked();
+        let (asked, _) = pause.read();
         let level = if asked.paused && at >= asked.at + 34_000_000 { 0.0 } else { 0.3 };
         let tone = |i: usize| level * ((n as usize * piece + i) as f32 * 440.0 * std::f32::consts::TAU / encode::AUDIO_RATE as f32).sin();
         held.push(Piece { lane: audio::MAC, at, samples: (0..piece).flat_map(|i| [tone(i), tone(i)]).collect() });
@@ -1435,16 +1476,32 @@ mod tests {
     #[test]
     fn pausing_what_is_paused_or_resuming_what_isnt_changes_nothing() {
         let switch = PauseSwitch::default();
-        switch.set_paused_at(false, 5 * MS);
-        assert_eq!(switch.asked(), Asked { paused: false, at: 0 }, "carrying on with what isn't paused");
-        switch.set_paused_at(true, 10 * MS);
-        switch.set_paused_at(true, 20 * MS);
-        assert_eq!(switch.asked(), Asked { paused: true, at: 10 * MS }, "paused twice, it's paused from the first");
+        switch.set_paused_at(false, || 5 * MS);
+        assert_eq!(switch.read().0, Asked { paused: false, at: 0 }, "carrying on with what isn't paused");
+        switch.set_paused_at(true, || 10 * MS);
+        switch.set_paused_at(true, || 20 * MS);
+        assert_eq!(switch.read().0, Asked { paused: true, at: 10 * MS }, "paused twice, it's paused from the first");
         assert!(switch.paused());
-        switch.set_paused_at(false, 30 * MS);
-        switch.set_paused_at(false, 40 * MS);
-        assert_eq!(switch.asked(), Asked { paused: false, at: 30 * MS });
+        switch.set_paused_at(false, || 30 * MS);
+        switch.set_paused_at(false, || 40 * MS);
+        assert_eq!(switch.read().0, Asked { paused: false, at: 30 * MS });
         assert!(!switch.paused());
+        // What it's asked from now is asked after it was read.
+        let (_, read) = switch.read();
+        switch.set_paused(true);
+        assert!(switch.read().0.at >= read);
+    }
+
+    #[test]
+    fn finds_the_first_tick_at_or_after_a_time() {
+        for fps in [1, 7, 24, 30, 60] {
+            let steady = Steady::new(fps);
+            for t in (0..3_000_000_000i64).step_by(7_777_777).chain([0, steady.tick(5), steady.tick(5) + 1, steady.tick(5) - 1]) {
+                let first = steady.at_or_after(t);
+                assert!(steady.tick(first) >= t && (first == 0 || steady.tick(first - 1) < t), "{fps}: {t} ns gives tick {first}");
+            }
+        }
+        assert_eq!(Steady::new(30).at_or_after(-5), 0, "before the start");
     }
 
     #[test]
@@ -1452,7 +1509,7 @@ mod tests {
         let mut pauses = Pauses::default();
         assert_eq!(pauses.removed(), 0);
         pauses.resume(50 * MS);
-        assert!(pauses.done.is_empty() && !pauses.paused(), "carrying on with what isn't paused");
+        assert!(pauses.done.is_empty() && pauses.since.is_none(), "carrying on with what isn't paused");
         pauses.pause(100 * MS);
         pauses.pause(150 * MS);
         assert_eq!(pauses.since, Some(100 * MS), "paused twice, it's paused from the first");
@@ -1502,15 +1559,35 @@ mod tests {
         assert_eq!(Pauses::default().keep(zero, zero + 21 * MS, 1024), [(audio::frames(21 * MS), 0..1024)]);
     }
 
+    #[test]
+    fn sound_waits_until_its_known_whether_it_was_paused() {
+        let (pieces, sound) = channel();
+        // 10 ms each.
+        let piece = |at: i64| Piece { lane: audio::MAC, at, samples: vec![0.0; 2 * 480] };
+        let mut waiting = Vec::new();
+        for at in [0, 10 * MS, 20 * MS] {
+            pieces.send(piece(at)).unwrap();
+        }
+        let at = |ready: Vec<Piece>| ready.iter().map(|p| p.at).collect::<Vec<_>>();
+        assert_eq!(at(settled(&sound, &mut waiting, 25 * MS)), [0, 10 * MS], "those over by when the switch was read");
+        assert_eq!(waiting.len(), 1, "the one still going then waits");
+        pieces.send(piece(30 * MS)).unwrap();
+        assert_eq!(at(settled(&sound, &mut waiting, 30 * MS)), [20 * MS]);
+        assert!(settled(&sound, &mut waiting, 39 * MS).is_empty(), "not quite over");
+        assert_eq!(at(settled(&sound, &mut waiting, 40 * MS)), [30 * MS]);
+        assert!(waiting.is_empty());
+    }
+
     /// What the recorder made of the test picture while doing `meanwhile` with its pause switch,
-    /// with the sound in bursts of five pieces (50 ms late, at most), so that some of it from
-    /// before a pause comes after the pause began, and some from the pause after it ended; and
-    /// where. None if this Mac has no H.264 encoder.
-    fn record_test_picture_pausing(name: &str, meanwhile: impl FnOnce(&PauseSwitch)) -> Option<(PathBuf, Written)> {
+    /// with the sound sent `burst` pieces at a time: one, as soon as each begins, so sound from
+    /// after a pause begins comes before the recorder reaches that tick; or five (50 ms late, at
+    /// most), so some from before a pause comes after it began, and some from the pause after it
+    /// ended. And where. None if this Mac has no H.264 encoder.
+    fn record_test_picture_pausing(name: &str, burst: usize, meanwhile: impl FnOnce(&PauseSwitch)) -> Option<(PathBuf, Written)> {
         let dir = std::env::temp_dir().join(format!("rsnip-sck-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("paused.mp4");
-        match record_test_picture_doing(&path, false, 5, meanwhile) {
+        match record_test_picture_doing(&path, false, burst, meanwhile) {
             Ok(written) => Some((path, written)),
             Err(e) if e.contains("encoder") => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -1524,8 +1601,10 @@ mod tests {
     /// The test picture's file, as it should be however it was paused: a frame a tick but those
     /// dropped, the picture and the sound as long as each other, and neither with a hole in it:
     /// no frame further from the one before than a frame, unless one was dropped there, no gap
-    /// between the sound's AAC frames, and no silence where a pause was.
-    fn closed_up(path: &Path, written: &Written) -> Movie {
+    /// between the sound's AAC frames, and no silence where a pause was, but for a hundredth of a
+    /// second at most after each of the `resumed` pauses: the test tone's piece it was resumed in
+    /// the middle of was made while it was paused, so it's silent.
+    fn closed_up(path: &Path, written: &Written, resumed: usize) -> Movie {
         let movie = Movie::open(path).unwrap();
         assert_eq!(movie.frames() as u64 + written.dropped, written.frames, "a frame a tick, but those dropped");
         let length = movie.duration();
@@ -1538,7 +1617,7 @@ mod tests {
         assert!((sound_end - length.as_secs_f64()).abs() < 0.05, "the sound lasts until {sound_end} s, the picture {length:?}");
         assert!(shown[1].windows(2).all(|w| (w[1] - w[0] - 1024.0 / 48_000.0).abs() < 1e-6), "the sound's frames follow on");
         let quiet = quiet(path, length.as_secs_f64());
-        assert!(quiet.len() <= 2, "silence in the sound at {quiet:?} s");
+        assert!(quiet.len() <= resumed, "silence in the sound at {quiet:?} s");
         movie
     }
 
@@ -1564,7 +1643,7 @@ mod tests {
     #[test]
     fn a_pause_is_left_out_of_the_recording() {
         let (mut begun, mut paused, mut resumed, mut ended) = (0, 0, 0, 0);
-        let Some((path, written)) = record_test_picture_pausing("paused", |switch| {
+        let Some((path, written)) = record_test_picture_pausing("paused", 1, |switch| {
             begun = audio::host_now();
             std::thread::sleep(Duration::from_millis(600));
             paused = audio::host_now();
@@ -1584,7 +1663,7 @@ mod tests {
         // The rest is in it: from the start to the first tick at or after it was stopped.
         let length = Steady::new(30).tick(written.frames);
         assert!((ended - begun - MS..=ended - begun + 2 * frame).contains(&(length + left_out)), "{} ms with {} ms left out, in {} ms", length / MS, left_out / MS, (ended - begun) / MS);
-        closed_up(&path, &written);
+        closed_up(&path, &written, 1);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -1593,7 +1672,7 @@ mod tests {
     #[test]
     fn pauses_twice_then_stops_while_paused() {
         let (mut begun, mut lengths, mut last) = (0, Vec::new(), 0);
-        let Some((path, written)) = record_test_picture_pausing("paused-twice", |switch| {
+        let Some((path, written)) = record_test_picture_pausing("paused-twice", 5, |switch| {
             let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
             begun = audio::host_now();
             switch.set_paused(false);
@@ -1619,7 +1698,7 @@ mod tests {
         assert!(left_out <= asked + 2 * MS && left_out >= asked - 2 * frame - 2 * MS, "{:?} left out of pauses of {lengths:?}", written.paused);
         let length = Steady::new(30).tick(written.frames);
         assert!((last - begun - MS..=last - begun + 2 * frame).contains(&(length + left_out)), "ends where it was last paused: {} ms with {} ms left out, paused {} ms in", length / MS, left_out / MS, (last - begun) / MS);
-        closed_up(&path, &written);
+        closed_up(&path, &written, 2);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
