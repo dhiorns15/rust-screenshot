@@ -3,7 +3,9 @@
 //! it keeps into a new file without re-encoding them, so it's instant and loses nothing, but it
 //! starts on a keyframe: a frame the ones after it are drawn from. Recordings have one every second.
 //! Times are when things are shown, by the tracks' edit lists: mp4mux's sound often starts a little
-//! after the picture, and a cut keeps it that much later.
+//! after the picture, and a cut keeps it that much later. AVFoundation's (macOS's recordings,
+//! RSnip's and its own QuickTime movies, which are the same boxes) also mark their AAC sound's
+//! samples as needing the one before (a roll group), which a cut keeps (see `Roll`).
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
@@ -50,6 +52,55 @@ struct Track {
     stsd: Vec<u8>,
     /// `ctts`'s version, if the samples are shown in another order than they're decoded.
     ctts_version: Option<u8>,
+    /// A sound track's roll group, if it has one (see `Roll`).
+    roll: Option<Roll>,
+}
+
+/// A sound track's AAC "roll" sample group (the `sgpd` and `sbgp` boxes of grouping type `roll`),
+/// which says each sample needs the one before it decoded first. AVFoundation writes one for its
+/// AAC, and plays a cut without it 2112 samples (the encoder's priming, 44 ms) early, so a cut
+/// keeps it. The sound's other sample groups, and the picture's, are left out, as before.
+struct Roll {
+    /// The group's description (`sgpd`), copied as it is.
+    sgpd: Vec<u8>,
+    /// Which samples are in it (`sbgp`): its version, and version 1's grouping type parameter.
+    version: u8,
+    parameter: Option<u32>,
+    /// Each sample's entry in the description (0 for none), in the order they're decoded.
+    groups: Vec<u32>,
+}
+
+impl Roll {
+    /// The roll group in a sound track's sample table `stbl`, which has `count` samples; none
+    /// unless it has both boxes.
+    fn parse(stbl: &[u8], count: usize) -> Option<Roll> {
+        let of_roll = |kind: &[u8; 4]| children(stbl).find(|(k, b)| k == kind && b.get(12..16) == Some(&b"roll"[..])).map(|(_, b)| b);
+        let (sgpd, sbgp) = (of_roll(b"sgpd")?, of_roll(b"sbgp")?);
+        let version = sbgp[8];
+        let (parameter, table) = if version == 1 { (Some(be32(sbgp, 16)), sbgp.get(20..)?) } else { (None, sbgp.get(16..)?) };
+        // The counts are from the file, so they're held to the samples there are.
+        let mut groups = Vec::with_capacity(count);
+        for e in entries(table, 8) {
+            let n = (be32(e, 0) as usize).min(count - groups.len());
+            groups.extend(std::iter::repeat_n(be32(e, 4), n));
+        }
+        groups.resize(count, 0);
+        Some(Roll { sgpd: sgpd.to_vec(), version, parameter, groups })
+    }
+
+    /// The `sbgp` box for the track's samples `kept`.
+    fn sbgp(&self, kept: Range<usize>) -> Vec<u8> {
+        let runs = run_lengths(self.groups[kept].iter().copied());
+        let mut content = b"roll".to_vec();
+        if let Some(parameter) = self.parameter {
+            content.extend(parameter.to_be_bytes());
+        }
+        content.extend((runs.len() as u32).to_be_bytes());
+        for (count, group) in runs {
+            content.extend([count.to_be_bytes(), group.to_be_bytes()].concat());
+        }
+        full_box(b"sbgp", self.version, &content)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -204,7 +255,7 @@ impl Movie {
     /// The video is cut the same either way.
     pub fn cut_tracks(&self, src: &Path, dst: &Path, from: Duration, to: Duration, sound: bool) -> Result<(Duration, Duration), String> {
         let span = self.span(from, to);
-        let video = &self.video.samples[span];
+        let video = &self.video.samples[span.clone()];
         let start = self.video.shown(&video[0]);
         // It ends when the last frame shown before `to` does: a frame kept only for B-frames to be
         // drawn from isn't shown.
@@ -213,7 +264,7 @@ impl Movie {
         let end = before.unwrap_or_else(|| video.iter().map(over).max().unwrap_or(start));
         let end = self.video.until.map_or(end, |until| end.min(until).max(start));
 
-        let mut parts = vec![Part::new(&self.video, video, true, (start, Some(end)), self.video.timescale)];
+        let mut parts = vec![Part::new(&self.video, span, true, (start, Some(end)), self.video.timescale)];
         for track in self.sound.iter().filter(|_| sound) {
             let kept = track.within(start, end, self.video.timescale);
             if !kept.is_empty() {
@@ -288,6 +339,7 @@ impl Track {
     /// A `trak` box's samples and the boxes to write them out again, in a movie of
     /// `movie_timescale` units per second, from a file `len` bytes long.
     fn parse(trak: &[u8], movie_timescale: u32, len: u64) -> Result<Track, String> {
+        let sound = handler(trak) == Some(&b"soun"[..]);
         let trak = content(trak);
         let tkhd = header(find(trak, b"tkhd"), 80, 92).ok_or_else(|| bad("no track header"))?;
         let mdia = content(find(trak, b"mdia").ok_or_else(|| bad("no media"))?);
@@ -366,6 +418,7 @@ impl Track {
             minf_rest,
             stsd: stsd.to_vec(),
             ctts_version: ctts.map(|c| c.get(8).copied().unwrap_or(0)),
+            roll: if sound { Roll::parse(stbl, count) } else { None },
         })
     }
 
@@ -380,9 +433,9 @@ impl Track {
     }
 
     /// The samples shown from `from` up to `to`, which are in units of `1 / scale` seconds.
-    fn within(&self, from: i64, to: i64, scale: u32) -> &[Sample] {
+    fn within(&self, from: i64, to: i64, scale: u32) -> Range<usize> {
         let before = |t: i64| self.samples.partition_point(|s| (self.shown(s) as i128 * scale as i128) < t as i128 * self.timescale as i128);
-        &self.samples[before(from)..before(to)]
+        before(from)..before(to)
     }
 }
 
@@ -414,6 +467,8 @@ fn edit_list(elst: &[u8], movie_timescale: u32, timescale: u32) -> (i64, Option<
 struct Part<'a> {
     track: &'a Track,
     kept: &'a [Sample],
+    /// Which of the track's samples those are.
+    range: Range<usize>,
     /// The chunks the samples are stored in, as (the second they start in, which samples).
     chunks: Vec<(u64, Range<usize>)>,
     /// Where each chunk starts in the new file.
@@ -427,10 +482,11 @@ struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    /// `kept`, in a chunk for each sample if `each` (a video's frames are big), or else a chunk
-    /// for each second, for a cut that starts at `start`, and is cut short at `end` if there's one
-    /// (in units of `1 / scale` seconds).
-    fn new(track: &'a Track, kept: &'a [Sample], each: bool, (start, end): (i64, Option<i64>), scale: u32) -> Part<'a> {
+    /// The track's samples `range`, in a chunk for each sample if `each` (a video's frames are
+    /// big), or else a chunk for each second, for a cut that starts at `start`, and is cut short at
+    /// `end` if there's one (in units of `1 / scale` seconds).
+    fn new(track: &'a Track, range: Range<usize>, each: bool, (start, end): (i64, Option<i64>), scale: u32) -> Part<'a> {
+        let kept = &track.samples[range.clone()];
         let mut chunks: Vec<(u64, Range<usize>)> = Vec::new();
         for (i, s) in kept.iter().enumerate() {
             let second = (s.dts - kept[0].dts) / track.timescale as u64;
@@ -443,7 +499,7 @@ impl<'a> Part<'a> {
         // again from 0, so it's shown as much later as it was, less the start.
         let units = |t: i64| (t as i128 * track.timescale as i128).div_euclid(scale.max(1) as i128) as i64;
         let shift = kept[0].dts as i64 + track.shift - units(start);
-        Part { track, kept, offsets: vec![0; chunks.len()], chunks, shift, until: end.map(|end| units(end - start)) }
+        Part { track, kept, range, offsets: vec![0; chunks.len()], chunks, shift, until: end.map(|end| units(end - start)) }
     }
 
     /// How long its samples last, in track units: until the last is over, from the media time
@@ -498,6 +554,10 @@ impl<'a> Part<'a> {
             stts.extend([count.to_be_bytes(), duration.to_be_bytes()].concat());
         }
         let mut stbl = track.stsd.clone();
+        if let Some(roll) = &track.roll {
+            stbl.extend(&roll.sgpd);
+            stbl.extend(roll.sbgp(self.range.clone()));
+        }
         stbl.extend(full_box(b"stts", 0, &[&(stts.len() as u32 / 8).to_be_bytes()[..], &stts].concat()));
         if let Some(version) = track.ctts_version {
             let mut ctts = Vec::new();
@@ -699,6 +759,7 @@ pub(crate) mod tests {
                 minf_rest: full_box(b"vmhd", 0, &[0u8; 8]),
                 stsd,
                 ctts_version: None,
+                roll: None,
             },
             sound: Vec::new(),
         };
@@ -737,6 +798,7 @@ pub(crate) mod tests {
             minf_rest: full_box(b"smhd", 0, &[0u8; 4]),
             stsd: full_box(b"stsd", 0, &[&1u32.to_be_bytes()[..], &plain_box(b"mp4a", &[0u8; 28])].concat()),
             ctts_version: None,
+            roll: None,
         });
         data.extend((0..audio_frames).flat_map(|n| std::iter::repeat_n(audio_byte(n), 20 + (n % 5) as usize)));
         (movie, data)
@@ -1077,6 +1139,80 @@ pub(crate) mod tests {
         // Cut short, it reads what's there.
         assert_eq!(edit_list(&v1[..v1.len() - 20], 3000, 48_000), (2400, None));
         assert_eq!(edit_list(&v1[..10], 3000, 48_000), (0, None));
+    }
+
+    /// How many times `kind` turns up in `file`'s index (`moov`).
+    fn boxes_in_index(file: &Path, kind: &[u8; 4]) -> usize {
+        let bytes = std::fs::read(file).unwrap();
+        let moov = children(&bytes).find(|(k, _)| k == b"moov").map(|(_, b)| b.to_vec()).unwrap();
+        moov.windows(4).filter(|w| w == kind).count()
+    }
+
+    /// AAC's roll group as AVFoundation writes it: each sample needs the one before.
+    fn roll_description() -> Vec<u8> {
+        full_box(b"sgpd", 1, &[&b"roll"[..], &2u32.to_be_bytes(), &1u32.to_be_bytes(), &(-1i16).to_be_bytes()].concat())
+    }
+
+    /// A sound track without sample groups (as Media Foundation and GStreamer write it) is cut
+    /// with none, as before; one with AVFoundation's roll group (without which AVFoundation plays
+    /// a cut's sound 44 ms early) is cut with it, for the samples kept. A picture's sample groups
+    /// are left out, as before.
+    #[test]
+    fn a_cut_keeps_the_sounds_roll_group_and_adds_none() {
+        let dir = temp_dir("roll");
+        let (from, to) = (Duration::from_secs_f64(1.5), Duration::from_secs_f64(2.5));
+        let (mut movie, data) = movie_with_sound(90, 141, 30);
+        let plain = dir.join("plain.mp4");
+        write(&mut movie, &data, &plain);
+        let read = Movie::open(&plain).unwrap();
+        assert!(read.sound[0].roll.is_none() && read.video.roll.is_none());
+        let cut = dir.join("plain cut.mp4");
+        read.cut(&plain, &cut, from, to).unwrap();
+        assert_eq!((boxes_in_index(&cut, b"sgpd"), boxes_in_index(&cut, b"sbgp")), (0, 0), "none where there were none");
+
+        // In the group, all but samples 60 to 79 (to show which are kept); and one for the
+        // picture too.
+        let groups: Vec<u32> = (0..141).map(|n| u32::from(!(60..80).contains(&n))).collect();
+        movie.sound[0].roll = Some(Roll { sgpd: roll_description(), version: 0, parameter: None, groups: groups.clone() });
+        movie.video.roll = Some(Roll { sgpd: roll_description(), version: 0, parameter: None, groups: vec![1; 90] });
+        let rolled = dir.join("rolled.mp4");
+        write(&mut movie, &data, &rolled);
+        let read = Movie::open(&rolled).unwrap();
+        let roll = read.sound[0].roll.as_ref().expect("the sound's is read");
+        assert_eq!((&roll.sgpd, &roll.groups), (&roll_description(), &groups));
+        assert!(read.video.roll.is_none(), "the picture's isn't");
+        let cut = dir.join("rolled cut.mp4");
+        read.cut(&rolled, &cut, from, to).unwrap();
+        // The 47th to 117th audio frames are kept (see `a_cut_keeps_the_sound_that_goes_with_the_picture`).
+        let part = Movie::open(&cut).unwrap();
+        let roll = part.sound[0].roll.as_ref().expect("the cut has it");
+        assert_eq!((&roll.sgpd, &roll.groups[..], roll.version), (&roll_description(), &groups[47..118], 0));
+        assert_eq!((boxes_in_index(&cut, b"sgpd"), boxes_in_index(&cut, b"sbgp")), (1, 1), "the sound's only");
+        // Cut the same, besides the group (and the data being that much further on).
+        let plain_part = Movie::open(&dir.join("plain cut.mp4")).unwrap();
+        let timing = |t: &Track| t.samples.iter().map(|s| (s.size, s.dts, s.duration, s.cts, s.keyframe)).collect::<Vec<_>>();
+        assert_eq!((timing(&part.video), timing(&part.sound[0])), (timing(&plain_part.video), timing(&plain_part.sound[0])));
+        assert_eq!((part.sound[0].shift, part.video.shift, part.duration()), (plain_part.sound[0].shift, plain_part.video.shift, plain_part.duration()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only a `roll` group with both its boxes is read; version 1's grouping parameter is kept;
+    /// counts past the samples there are, or short of them, are held to them.
+    #[test]
+    fn reads_only_the_roll_group() {
+        let sbgp = |kind: &[u8; 4], version: u8, runs: &[(u32, u32)]| {
+            let parameter: &[u8] = if version == 1 { &[0, 0, 0, 7] } else { &[] };
+            let table: Vec<u8> = runs.iter().flat_map(|&(n, g)| [n.to_be_bytes(), g.to_be_bytes()].concat()).collect();
+            full_box(b"sbgp", version, &[&kind[..], parameter, &(runs.len() as u32).to_be_bytes(), &table].concat())
+        };
+        let other = full_box(b"sgpd", 1, &[&b"prol"[..], &2u32.to_be_bytes(), &1u32.to_be_bytes(), &[0, 1][..]].concat());
+        assert!(Roll::parse(&[other.clone(), sbgp(b"prol", 0, &[(5, 1)])].concat(), 5).is_none(), "another kind of group");
+        assert!(Roll::parse(&roll_description(), 5).is_none(), "a description of no samples");
+        assert!(Roll::parse(&sbgp(b"roll", 0, &[(5, 1)]), 5).is_none(), "samples in no description");
+        let roll = Roll::parse(&[other, roll_description(), sbgp(b"prol", 0, &[(5, 1)]), sbgp(b"roll", 1, &[(2, 1), (99, 0)])].concat(), 5).unwrap();
+        assert_eq!((roll.version, roll.parameter, &roll.groups[..]), (1, Some(7), &[1, 1, 0, 0, 0][..]));
+        assert_eq!(roll.sbgp(1..4), sbgp(b"roll", 1, &[(1, 1), (2, 0)]));
+        assert_eq!(Roll::parse(&[roll_description(), sbgp(b"roll", 0, &[(2, 1)])].concat(), 5).unwrap().groups, [1, 1, 0, 0, 0], "the rest in none");
     }
 
     #[test]
