@@ -658,12 +658,12 @@ impl SettingsApp {
                 });
             }
             // On Linux, screenshots come from the desktop's own tool, which keeps to its folder; on
-            // macOS from macOS's, which saves to the Desktop.
+            // macOS from macOS's, which saves them and its screen recordings to the Desktop.
             if let Some(desktop) = self.env.desktop_screenshots().filter(|d| *d != env_dir) {
                 ui.separator();
                 let from = system_info::tidy_path(&desktop, home.as_deref());
                 let (title, detail) = if cfg!(target_os = "macos") {
-                    ("Bring in macOS's screenshots", format!("Moves new ones here from {from}, where macOS saves them (only the screenshots macOS took, nothing else there)"))
+                    ("Bring in macOS's screenshots and recordings", format!("Moves new ones here from {from}, where macOS saves them, once they're finished (only the screenshots and screen recordings macOS made, nothing else there)"))
                 } else {
                     ("Bring in the desktop's screenshots", format!("Moves new ones here from {from}, where the desktop's screenshot tool saves them"))
                 };

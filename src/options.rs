@@ -28,8 +28,8 @@ pub const HIDE_WHILE_CAPTURING: Flag = Flag { name: "HideWhileCapturing", defaul
 /// Keep an icon in the top bar or panel when the library closes (Linux).
 pub const RUN_IN_BACKGROUND: Flag = Flag { name: "RunInBackground", default: true };
 /// Move new screenshots from the desktop's screenshot tool into RSnip's folder (Linux; see
-/// `gallery::bring_in`), and since when (seconds since 1970). On macOS, where they're moved off the
-/// Desktop, only once asked to.
+/// `gallery::bring_in`), and since when (seconds since 1970). On macOS, where macOS's screenshots
+/// and screen recordings are moved off the Desktop, only once asked to.
 pub const BRING_IN_SCREENSHOTS: Flag = Flag { name: "BringInScreenshots", default: !cfg!(target_os = "macos") };
 pub const BRING_IN_SINCE: &str = "BringInSince";
 pub const OPEN_LIBRARY_ON_LAUNCH: Flag = Flag { name: "OpenLibraryOnLaunch", default: false };
@@ -151,10 +151,12 @@ fn made_by_rsnip(name: &str) -> bool {
 
 /// Whether `name` is one a screenshot tool gives: RSnip's own (`made_by_rsnip`), Windows'
 /// ("Screenshot (3).png"), GNOME's ("Screenshot From …", "Screencast From …", which "Bring in the
-/// desktop's screenshots" moves into RSnip's folder) and the like. The clean-up and "Move them
-/// here" keep to these, so photos kept in the same folder (the Pictures folder, say) are left alone.
+/// desktop's screenshots" moves into RSnip's folder), macOS's screen recordings ("Screen Recording
+/// …", which "Bring in macOS's screenshots and recordings" moves) and the like. The clean-up and
+/// "Move them here" keep to these, so photos kept in the same folder (the Pictures folder, say)
+/// are left alone.
 pub fn screenshot_name(name: &str) -> bool {
-    ["Screenshot", "Screencast", "Recording"].iter().any(|tool| name.starts_with(tool))
+    ["Screenshot", "Screencast", "Recording"].iter().any(|tool| name.starts_with(tool)) || cfg!(target_os = "macos") && name.starts_with("Screen Recording ")
 }
 
 pub const CHECK_UPDATES: Flag = Flag { name: "CheckUpdates", default: true };
@@ -218,5 +220,8 @@ mod tests {
         for name in ["IMG_1234.jpg", "holiday.png", "cat.gif", "screenshot.png"] {
             assert!(!screenshot_name(name), "{name}");
         }
+        // macOS's own screen recordings, there only.
+        assert_eq!(screenshot_name("Screen Recording 2026-11-28 at 10.16.00.mov"), cfg!(target_os = "macos"));
+        assert!(!screenshot_name("Screen Recordings to watch.png"), "a word, not macOS's name");
     }
 }

@@ -352,7 +352,7 @@ impl Env {
     }
 
     /// Where the desktop's own screenshot tool saves, when screenshots come from it (Linux), or
-    /// where macOS saves its own.
+    /// where macOS saves its own screenshots and screen recordings.
     pub fn desktop_screenshots(&self) -> Option<PathBuf> {
         match &self.sandbox {
             Some(s) => s.borrow().desktop_screenshots.clone(),
@@ -361,8 +361,8 @@ impl Env {
         }
     }
 
-    /// Moves new screenshots from the desktop's screenshot tool (or macOS's) into this folder, if
-    /// it's another (see `bring_in`); how many moved.
+    /// Moves new screenshots from the desktop's screenshot tool (or macOS's screenshots and screen
+    /// recordings) into this folder, if it's another (see `bring_in`); how many moved.
     #[cfg(not(windows))]
     pub fn bring_in_screenshots(&self) -> usize {
         let Some(from) = self.desktop_screenshots() else { return 0 };

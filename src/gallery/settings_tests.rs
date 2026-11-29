@@ -578,7 +578,7 @@ fn offers_to_move_whats_in_the_previous_folder() {
 
 #[test]
 fn brings_in_the_desktops_screenshots_when_theyre_elsewhere() {
-    let title = if cfg!(target_os = "macos") { "Bring in macOS's screenshots" } else { "Bring in the desktop's screenshots" };
+    let title = if cfg!(target_os = "macos") { "Bring in macOS's screenshots and recordings" } else { "Bring in the desktop's screenshots" };
     let mut h = settings("settings-bring-in", |_| {});
     open(&mut h, Section::Library);
     assert!(h.query_by_label(title).is_none(), "screenshots don't come from the desktop's tool here");
@@ -595,6 +595,9 @@ fn brings_in_the_desktops_screenshots_when_theyre_elsewhere() {
     }
     assert!(is_on(&h, title), "on unless turned off");
     assert!(h.query_by_label_contains("from ~").is_some(), "says where from");
+    if cfg!(target_os = "macos") {
+        assert!(h.query_by_label_contains("only the screenshots and screen recordings macOS made").is_some(), "says what's moved");
+    }
     toggle(&mut h, title);
     assert!(!is_on(&h, title));
     assert_eq!(h.state().env.setting(options::BRING_IN_SCREENSHOTS.name), Some(0));
