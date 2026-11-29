@@ -17,7 +17,7 @@ use image::RgbaImage;
 use super::legacy_save_folder;
 use super::{runtime_dir, settings_path};
 
-/// Pinning and dragging files out are Windows-only.
+/// Pinning is Windows-only. (Dragging files out has a switch of its own, `DRAG_OUT`.)
 pub const EXTRAS: bool = false;
 const NOT_HERE: &str = "Not available on this system";
 
@@ -775,6 +775,11 @@ pub fn hevc_available() -> bool {
     super::super::recorder::hevc_available()
 }
 
+/// Files can't be dragged out of the library on Linux.
+#[cfg(not(target_os = "macos"))]
+pub const DRAG_OUT: bool = false;
+
+#[cfg(not(target_os = "macos"))]
 pub fn drag_files(_paths: &[PathBuf]) -> Result<(), String> {
     Err(NOT_HERE.into())
 }

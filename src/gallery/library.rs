@@ -239,7 +239,8 @@ impl App {
             }
             Action::Drag(path) => {
                 let paths = self.targets(&path, order);
-                // Blocks until the drop; Explorer, chat apps and mail clients take them as files.
+                // Explorer or Finder, chat apps and mail clients take them as files. On Windows it
+                // blocks until the drop; on macOS it returns once the drag has begun.
                 if let Err(e) = platform::drag_files(&paths) {
                     self.set_status(format!("Couldn't drag: {e}"));
                 }
@@ -538,7 +539,7 @@ impl App {
             let mods = ui.input(|i| i.modifiers);
             action = Some(if gallery { Action::Select(path.clone(), mods) } else { Action::Click(path.clone(), mods) });
         }
-        if response.drag_started() && platform::EXTRAS {
+        if response.drag_started() && platform::DRAG_OUT {
             action = Some(Action::Drag(path.clone()));
         }
         response.context_menu(|ui| {
@@ -732,5 +733,27 @@ mod tests {
         assert_eq!(range(&order, &order[1], &order[3]), order[1..=3]);
         assert_eq!(range(&order, &order[3], &order[1]), order[1..=3]);
         assert_eq!(range(&order, &PathBuf::from("gone"), &order[2]), [order[2].clone()]);
+    }
+
+    #[test]
+    fn files_can_be_dragged_out_on_windows_and_macos() {
+        assert_eq!(platform::DRAG_OUT, cfg!(any(windows, target_os = "macos")));
+        assert_eq!(platform::EXTRAS, cfg!(windows), "pinning and the rest are still Windows' own");
+    }
+
+    #[test]
+    fn a_drag_takes_the_selection_its_item_is_in_or_else_just_that_item() {
+        let env = super::super::env::Env::sandbox(super::super::tests::sandbox_dir("library-drag-targets"));
+        let mut app = App::new(&egui::Context::default(), env, None);
+        let [a, b, c, d] = ["a.png", "b.png", "c.png", "d.png"].map(PathBuf::from);
+        // What's in view, in the order shown.
+        let order = [a.clone(), b.clone(), c.clone()];
+        app.selected = [c.clone(), a.clone()].into();
+        assert_eq!(app.targets(&c, &order), [a.clone(), c.clone()], "the selection, in the order shown");
+        assert_eq!(app.targets(&b, &order), std::slice::from_ref(&b), "one that isn't selected: just it");
+        app.selected.insert(d);
+        assert_eq!(app.targets(&a, &order), [a.clone(), c.clone()], "not what's folded away or not found");
+        app.selected = [b.clone()].into();
+        assert_eq!(app.targets(&b, &order), [b], "the only one selected");
     }
 }

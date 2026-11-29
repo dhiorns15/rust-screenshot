@@ -1164,6 +1164,58 @@ fn files_that_arent_pictures_are_left_out_when_dropped() {
     assert!(h.state().status.as_ref().is_some_and(|(s, _)| s.ends_with("; 1 file wasn't a picture")), "{:?}", h.state().status);
 }
 
+/// Not on Windows, where the drag is real (OLE's, which waits for the mouse button).
+#[cfg(not(windows))]
+#[test]
+fn dragging_a_thumbnail_starts_a_drag_out_where_the_system_has_one() {
+    let mut h = harness("kittest-drag-out");
+    let at = rect_of(&h, "Screenshot b").center();
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    for dx in [10.0, 30.0, 60.0] {
+        h.hover_at(at + Vec2::new(dx, 0.0));
+        h.step();
+    }
+    let status = h.state().status.as_ref().map(|(text, _)| text.clone());
+    h.drop_at(at + Vec2::new(60.0, 0.0));
+    settle(&mut h);
+    // A test's thread isn't the main one, which macOS's drag needs; on Linux there's none.
+    #[cfg(target_os = "macos")]
+    assert_eq!(status.as_deref(), Some("Couldn't drag: AppKit isn't running on the main thread for it"));
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(status, None);
+    assert!(added(&h).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_drag_out_of_the_library_dropped_back_on_it_adds_nothing() {
+    use crate::mac::drag;
+    let mut h = harness("kittest-drag-back");
+    let ours = h.state().entries.iter().find(|e| e.name == "Screenshot b").unwrap().path.clone();
+    let other = picture_elsewhere("kittest-drag-back-from", "holiday.png", 30, 20);
+    drag::began(vec![ours.clone()]);
+    drop_files(&mut h, std::slice::from_ref(&ours));
+    assert!(added(&h).is_empty(), "nothing added while it's dragged");
+    assert!(h.state().status.is_none(), "or said: {:?}", h.state().status);
+
+    // Something else dropped meanwhile still goes in.
+    drop_files(&mut h, &[ours.clone(), other]);
+    assert_eq!(added(&h).len(), 1, "only the other");
+
+    // The drop that ends the drag reaches the library before AppKit says it's over.
+    h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(ours.clone())));
+    drag::finished();
+    settle(&mut h);
+    assert_eq!(added(&h).len(), 1, "the dragged file isn't added a second time");
+
+    // Once it's over, the same file dropped is added, as any other.
+    drop_files(&mut h, std::slice::from_ref(&ours));
+    assert_eq!(added(&h).len(), 2);
+}
+
 #[test]
 fn ctrl_v_adds_a_picture_on_the_clipboard_to_the_library() {
     let mut h = harness("kittest-paste-picture");
