@@ -26,7 +26,7 @@ from the command line, a shortcut or its icon, with a few things Windows-only (s
   emails, keys and card numbers for you. [More](docs/editor.md#tools)
 - **Copy text** from a screenshot: pick out the words and copy them, or what a QR code in it holds. [More](docs/editor.md#tools)
 - **Record** an area to MP4 or GIF, with the computer's sound, your microphone and your camera in
-  a round bubble on top, pause it (on Windows) to leave a stretch out, play it in the library with its sound, trim it to a new file without
+  a round bubble on top, pause it (on Windows and macOS) to leave a stretch out, play it in the library with its sound, trim it to a new file without
   re-encoding, and save an MP4 as a GIF or a GIF as an MP4. [More](docs/capturing.md#sound-in-recordings), [the camera](docs/capturing.md#camera-in-recordings)
   and [the player](docs/editor.md#recordings)
 - **Library and Gallery**: browse every screenshot, grouped by date (the groups fold away), and
@@ -41,8 +41,8 @@ from the command line, a shortcut or its icon, with a few things Windows-only (s
   can download, check and install it. [Settings](docs/settings.md)
 - **Windows, Linux and macOS**: Windows has everything; Linux has the library and editor,
   screenshots and recording, and scrolling capture on X11; macOS has the same, scrolling capture
-  included, from an icon in the menu bar. Pinning, dragging files out and pausing a recording are
-  Windows-only. [RSnip on Linux](docs/linux.md), [RSnip on macOS](docs/macos.md)
+  and pausing a recording included, from an icon in the menu bar. Pinning and dragging files out
+  are Windows-only, and Linux can't pause a recording. [RSnip on Linux](docs/linux.md), [RSnip on macOS](docs/macos.md)
 
 ## Download
 

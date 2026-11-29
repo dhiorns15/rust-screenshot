@@ -364,6 +364,36 @@ page. **Done when:** an older local bundle updates itself from a test release.
      `gallery/screenshot.rs:1-6` and `:41` (Linux and X11 only).
   8. `docs/settings.md`, General: "System (follows Windows' light or dark mode)" shows on every
      system.
+- **CI failures looked at (second session):** the only one not already fixed was Windows'
+  `encode::tests::mp4_without_sound_has_only_video_and_ignores_audio` ("no samples were processed
+  by the sink", about one run in twenty): the test gave Media Foundation a single frame. It gets
+  15 now, on `fix/windows-one-frame-mp4-test` (off `main`, pushed, merged into integration; no
+  pull request yet; the owner can run it on Windows). A real recording of one frame may fail the
+  same way on Windows: not looked into. `macos/p13-self-update` was red only for lacking the
+  player fixes; `macos/p5-player` is merged into it.
+- **Follow-up pass (`macos/followups-2`, merged into integration):** the eight items below are
+  done. The pane is named by macOS version (`screen::pane`); a shortcut macOS refuses is written
+  to `shortcuts-refused` in the runtime folder and Settings → Shortcuts warns of it; macOS wording
+  for `smbclient` and `sftp`, and a Homebrew `smbclient` is found from an app opened in Finder
+  (`/opt/homebrew/bin`, `/usr/local/bin`); the two workflow items; the comments; the settings
+  page. Left from it: `record_mac`'s test of the refusal wording names the macOS 15 pane (to fix
+  when E1 lands, which has that file); `sck.rs`'s microphone note leaves out "or the app it was
+  started from"; `push/mod.rs:121`'s comment; and for the documents: SMB on a Mac in
+  `docs/destinations.md`, and the Windows-only rows of `docs/settings.md`'s General section.
+- **E1 pause:** built, reviewed (no fix round), `macos/e1-pause` pushed and merged into
+  integration (clippy clean, 748 tests, the recorder's tests 8 runs of 8). While an MP4 is
+  recording the icon's menu has "Pause recording" / "Resume recording"; the paused stretch is left
+  out of picture and sound (`sck::PauseSwitch`, `Pauses`); `record_mac::Pausing` gives the menu
+  the recording's switch, so the shared loop is untouched. Known gaps: **a GIF can't be paused**
+  (the shared `write_gif` times frames by when they arrive; its menu shows only Stop); the
+  30-minute limit counts paused time (Windows counts recorded time); there's no time display.
+  The real-screen pause test passes; choosing Pause from the menu with a real click is for a
+  person. With it: the `record_mac` test follows the pane's name, and `--check-recording`'s
+  microphone line says "or the app it was started from".
+- **Extras, being built** (one builder each, from integration, sharing finished worktrees' build
+  folders through a `target` symlink as the disk is nearly full): E5 `.mov` on `macos/e5-mov`, E4 drag out on
+  `macos/e4-drag-out`. Then E2 pin, E3 overlay. E6 waits for a certificate. Builders
+  from E5 on don't edit the documents: one documents pass at the end.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
 

@@ -17,7 +17,8 @@ Not on macOS yet:
 - What Windows' selection overlay does: clicking a window to capture it, the magnifier, and picking
   an area across all the displays at once. On a Mac you pick an area on the display the mouse
   pointer is on.
-- Pinning a screenshot to the screen, dragging files out of the library, and pausing a recording.
+- Pinning a screenshot to the screen, dragging files out of the library, and pausing a GIF
+  recording (an MP4 can be [paused](#pausing)).
 - WebM recordings, which RSnip makes on Linux when there's no H.264 encoder: the library lists
   them, but they can't be played on a Mac. Nor are macOS's own screen recordings (`.mov`) listed.
 
@@ -155,10 +156,22 @@ goes, or you stop sharing from macOS's own controls), what was recorded until th
 notification says so.
 
 Recordings are MP4s, H.264 or H.265 at 15, 24, 30 or 60 frames a second, or GIFs (12 frames a
-second, no sound). There's no WebM on macOS. Recordings stop by themselves after 30 minutes.
-`rsnip --check-recording` records a moment of a test picture with a tone, the way a recording would
-be made now, and says what it came out as, whether RSnip may record the screen, which microphones
-it found and whether it may use them.
+second, no sound). There's no WebM on macOS. Recordings stop by themselves 30 minutes after they
+start, time spent paused included. `rsnip --check-recording` records a moment of a test picture
+with a tone, the way a recording would be made now, and says what it came out as, whether RSnip may
+record the screen, which microphones it found and whether it may use them.
+
+### Pausing
+
+While an MP4 is recording, the icon's menu has *Pause recording* above *Stop recording*, as the
+tray menu does on Windows. Everything from when you pause until you choose *Resume recording* (in
+the same place) is left out of the video and its sound, so the recording plays straight through
+without a gap, a frozen picture or a silence where the pause was. You can pause as often as you
+like. While it's paused, the icon's tip (hold the pointer over it) says so, and the camera's bubble
+stays where it is. Clicking the icon, *Stop recording*, running the command again or taking a
+screenshot finishes it, paused or not; stopped while paused, the recording ends where you paused
+it. There's no bar with the time and a *Pause* button, as there is on Windows: pause from the menu.
+A GIF can't be paused on a Mac, so the menu has only *Stop recording* while one is recording.
 
 ### Sound
 
@@ -193,8 +206,8 @@ time, wherever you dragged it before, and its Image tab has only *Open in editor
 folder*. While recording, clicking the icon stops the recording. Right-click it, or Control-click
 it, for its menu:
 
-- *Record screen or window…*, *Record an area…* and *Scrolling capture…* (*Stop recording* instead,
-  while recording)
+- *Record screen or window…*, *Record an area…* and *Scrolling capture…* (while recording,
+  *Pause recording* or *Resume recording*, and *Stop recording*, instead; see [Pausing](#pausing))
 - *Open library*, *Open screenshots folder*, *Capture panel…* and *Settings*
 - *Quit RSnip*, which takes the icon away (a recording under way is saved first)
 

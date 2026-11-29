@@ -1,13 +1,15 @@
 //! Recording on macOS, for the background icon: RSnip's area picker on the display under the
 //! pointer, or macOS's own picker of a display or a window (see `mac::share_picker`), then the
-//! recorder (see `recorder::sck`), with the camera's bubble on top if Settings has it.
+//! recorder (see `recorder::sck`), with the camera's bubble on top if Settings has it. The
+//! recording under way can be paused from the icon's menu (see `Pausing`).
 
+use std::sync::{Mutex, Weak};
 use std::time::Duration;
 
 use super::super::camera::{self, Bubble};
 use super::super::pick_area::Purpose;
 use super::super::platform;
-use super::super::recorder::{self, Area, Format, Recording, Source};
+use super::super::recorder::{self, Area, Format, PauseSwitch, Recording, Source};
 use super::pick_area;
 use crate::mac::screen::{self, Display};
 use crate::mac::{audio, share_picker};
@@ -18,6 +20,38 @@ pub(super) type Cast = ();
 
 /// How long a person has to answer macOS's microphone prompt before the recording starts without.
 const MICROPHONE_WAIT: Duration = Duration::from_secs(60);
+
+/// The pause switch of the recording under way, for the icon's menu (see `tray_mac`), which pauses
+/// it without the background loop that holds the recording (see `background::run`). It's kept
+/// weakly, so it's gone with the recording.
+pub(super) struct Pausing(Mutex<Weak<PauseSwitch>>);
+
+/// The one `record` keeps for the icon.
+pub(super) static PAUSING: Pausing = Pausing::new();
+
+impl Pausing {
+    pub(super) const fn new() -> Pausing {
+        Pausing(Mutex::new(Weak::new()))
+    }
+
+    /// Keeps the switch of the recording that's just started, in place of the last one's; `None`
+    /// for one that can't be paused (a GIF).
+    pub(super) fn hold(&self, switch: Option<Weak<PauseSwitch>>) {
+        *self.0.lock().unwrap() = switch.unwrap_or_default();
+    }
+
+    /// Whether the recording under way is paused; `None` if there's none, or it can't be paused.
+    pub(super) fn paused(&self) -> Option<bool> {
+        self.0.lock().unwrap().upgrade().map(|switch| switch.paused())
+    }
+
+    /// Pauses the recording under way, or carries on with it; nothing if there's none.
+    pub(super) fn set_paused(&self, paused: bool) {
+        if let Some(switch) = self.0.lock().unwrap().upgrade() {
+            switch.set_paused(paused);
+        }
+    }
+}
 
 /// What's recorded, once it's been picked.
 pub(super) struct Chosen {
@@ -90,10 +124,11 @@ fn format(get: impl Fn(&str) -> Option<u32> + Copy, text: impl Fn(&str) -> Optio
 }
 
 /// Records what's `chosen` as `format` says into `folder`, with the camera's bubble on top if
-/// `format` has it.
+/// `format` has it, and its pause switch kept for the icon (see `PAUSING`).
 pub(super) fn record(chosen: Chosen, format: Format, folder: &std::path::Path) -> Result<Recording, String> {
     let device = format.camera.clone();
     let recording = recorder::start(&chosen.source, chosen.source.size(), chosen.area, format, folder)?;
+    PAUSING.hold(recording.pause_switch());
     Ok(recording.with_camera(device.map(|device| bubble(device, &chosen))))
 }
 
@@ -162,15 +197,37 @@ mod tests {
     }
 
     #[test]
+    fn the_icon_pauses_the_recording_under_way_while_it_lasts() {
+        let pausing = Pausing::new();
+        assert_eq!(pausing.paused(), None, "no recording");
+        pausing.set_paused(true);
+        let switch = std::sync::Arc::new(PauseSwitch::default());
+        pausing.hold(Some(std::sync::Arc::downgrade(&switch)));
+        assert_eq!(pausing.paused(), Some(false), "a recording that isn't paused");
+        pausing.set_paused(true);
+        assert!(switch.paused());
+        assert_eq!(pausing.paused(), Some(true));
+        pausing.set_paused(false);
+        assert!(!switch.paused());
+        pausing.hold(None);
+        assert_eq!(pausing.paused(), None, "a GIF, which can't be paused");
+        pausing.hold(Some(std::sync::Arc::downgrade(&switch)));
+        drop(switch);
+        assert_eq!(pausing.paused(), None, "gone with the recording");
+        pausing.set_paused(false);
+    }
+
+    #[test]
     fn a_window_has_no_camera() {
         assert_eq!(Bubble::left_out(WINDOW.into()).stop().as_deref(), Some("The camera is only recorded with a screen or an area, not a window, so it wasn't shown."));
     }
 
     #[test]
     fn says_where_to_allow_screen_recording() {
+        // The pane as this macOS names it (see `screen::pane`).
         assert_eq!(
             screen::refused(),
-            "macOS didn't let RSnip see the screen. Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Screen & System Audio Recording."
+            format!("macOS didn't let RSnip see the screen. Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > {}.", screen::pane())
         );
     }
 
