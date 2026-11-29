@@ -125,7 +125,8 @@ pub struct Mp4 {
     /// Which inputs have been told there's no more.
     video_finished: bool,
     audio_finished: bool,
-    /// Frames, and pieces of sound, a recording dropped (see `drop_it`).
+    /// Frames a recording asked for that aren't in the file, and pieces of sound that aren't (see
+    /// `drop_it`).
     dropped: u64,
     dropped_sound: u64,
     /// Finished, or given up; otherwise dropping it gives up.
@@ -237,9 +238,6 @@ impl Mp4 {
         if width < self.width || height < self.height || rgba.len() < width as usize * height as usize * 4 {
             return Err(format!("A frame of {width} × {height} is smaller than the video ({} × {})", self.width, self.height));
         }
-        if self.drop_it(true)? {
-            return Ok(());
-        }
         let buffer = self.pooled_buffer()?;
         unsafe {
             if CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags(0)) != 0 {
@@ -256,7 +254,7 @@ impl Mp4 {
             }
             CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags(0));
         }
-        self.put_video(buffer, at)
+        self.put_or_drop(buffer, at)
     }
 
     /// A frame already in a pixel buffer (ScreenCaptureKit's, on an IOSurface), shown from `at`,
@@ -272,20 +270,18 @@ impl Mp4 {
         if ![kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange].contains(&format) {
             return Err(format!("A frame in pixel format {:?} can't be encoded: only BGRA, 420v and 420f", String::from_utf8_lossy(&format.to_be_bytes())));
         }
-        if self.drop_it(true)? {
-            return Ok(());
-        }
-        self.put_video(unsafe { CFRetained::retain(NonNull::from(buffer)) }, at)
+        self.put_or_drop(unsafe { CFRetained::retain(NonNull::from(buffer)) }, at)
     }
 
-    /// The last frame again, shown from `at`: for a picture that hasn't changed. Nothing if there's
-    /// been no frame yet.
+    /// The last frame again, shown from `at`: for a picture that hasn't changed. The last frame
+    /// given, even if that was dropped: the picture as it is now, not as it last got into the
+    /// file. With no frame yet there's nothing to put in, which counts as dropped.
     pub fn repeat(&mut self, at: Duration) -> Result<(), String> {
-        let Some(frame) = self.last_frame.clone() else { return Ok(()) };
-        if self.drop_it(true)? {
+        let Some(frame) = self.last_frame.clone() else {
+            self.dropped += 1;
             return Ok(());
-        }
-        self.put_video(frame, at)
+        };
+        self.put_or_drop(frame, at)
     }
 
     /// Interleaved 48 kHz stereo 16-bit samples starting `at`. Only MP4s made with sound take
@@ -325,12 +321,15 @@ impl Mp4 {
         Ok(())
     }
 
-    /// How many frames a recording dropped because the encoder wasn't ready for them.
+    /// How many of the frames given (or repeated) aren't in the file: those a recording dropped
+    /// because the encoder wasn't ready for them, and repeats of a frame there wasn't yet. Each
+    /// frame asked for is either in the file or counted here.
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
 
     /// How many pieces of sound a recording dropped because the encoder wasn't ready for them.
+    #[cfg(test)]
     pub fn dropped_sound(&self) -> u64 {
         self.dropped_sound
     }
@@ -367,8 +366,8 @@ impl Mp4 {
     pub fn abandon(self) {}
 
     /// Whether a recording drops what has come for the video (or the sound), because its input
-    /// isn't ready for it within `REAL_TIME_WAIT` (counted in `dropped` or `dropped_sound`). Converting, nothing is
-    /// dropped. An error if the writer has stopped.
+    /// isn't ready for it within `REAL_TIME_WAIT` (counted in `dropped`, or `dropped_sound`).
+    /// Converting, nothing is dropped. An error if the writer has stopped.
     fn drop_it(&mut self, video: bool) -> Result<bool, String> {
         let until = Instant::now() + REAL_TIME_WAIT;
         loop {
@@ -383,6 +382,17 @@ impl Mp4 {
             }
             std::thread::sleep(Duration::from_micros(250));
         }
+    }
+
+    /// Puts in `buffer`, shown from `at`, unless a recording has to drop it. Either way it's the
+    /// frame `repeat` shows next: a picture that changed once, in a frame that was dropped, would
+    /// otherwise stay as it was before in the file until it changed again.
+    fn put_or_drop(&mut self, buffer: CFRetained<CVPixelBuffer>, at: Duration) -> Result<(), String> {
+        if self.drop_it(true)? {
+            self.last_frame = Some(buffer);
+            return Ok(());
+        }
+        self.put_video(buffer, at)
     }
 
     /// Puts in `buffer`, shown from `at` (or just after the frame before, if that's no later).
@@ -792,9 +802,35 @@ pub(crate) mod tests {
             let (pcm, when) = tone(i, 30);
             mp4.audio(&pcm, when).unwrap();
         }
-        assert_eq!(mp4.dropped(), 0, "a small video keeps up");
+        assert_eq!((mp4.dropped(), mp4.dropped_sound()), (0, 0), "a small video keeps up");
         mp4.finish().unwrap();
         check(&path, (320, 240), 30, 2, true);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Every frame a recording asks for is in the file or counted as dropped, even a repeat asked
+    /// for before there's a frame to repeat (the recorder checks its files by that).
+    #[test]
+    fn a_repeat_before_the_first_frame_counts_as_dropped() {
+        let path = temp("repeat-first");
+        let mut mp4 = Mp4::new(&path, 320, 240, 30, false, false, Pace::RealTime).unwrap();
+        let start = Instant::now();
+        for i in 0..30 {
+            if let Some(wait) = at(i, 30).checked_sub(start.elapsed()) {
+                std::thread::sleep(wait);
+            }
+            // Nothing to show for the first two ticks, then a picture that changes every third.
+            if i >= 2 && i % 3 == 2 {
+                mp4.frame(&rgba(i, 320, 240), 320, 240, at(i, 30)).unwrap();
+            } else {
+                mp4.repeat(at(i, 30)).unwrap();
+            }
+        }
+        let dropped = mp4.dropped();
+        assert!(dropped >= 2, "the two repeats of nothing: {dropped}");
+        mp4.finish().unwrap();
+        let movie = Movie::open(&path).unwrap();
+        assert_eq!(movie.frames() as u64 + dropped, 30);
         std::fs::remove_file(&path).unwrap();
     }
 
