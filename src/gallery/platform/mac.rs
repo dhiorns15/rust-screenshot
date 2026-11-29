@@ -447,6 +447,15 @@ pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
     with_clipboard(|c| c.set().file_list(paths))
 }
 
+/// Files can be dragged out of the library (see `mac::drag`).
+pub const DRAG_OUT: bool = true;
+
+/// Starts dragging `paths` out of the library, into Finder, a chat or an email, as a copy. Unlike
+/// Windows', it returns once the drag has begun, not when it's dropped.
+pub fn drag_files(paths: &[PathBuf]) -> Result<(), String> {
+    crate::mac::drag::drag_files(paths)
+}
+
 /// Opens `path` in the app macOS opens it with (a folder in Finder).
 pub fn open(path: &Path) {
     reap(Command::new("/usr/bin/open").arg(path).spawn());

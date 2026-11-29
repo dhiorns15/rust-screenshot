@@ -921,6 +921,11 @@ impl App {
         if ctx.input(|i| i.raw.hovered_files.is_empty()) {
             return;
         }
+        // Not for the library's own drag out passing over it, which it doesn't take.
+        #[cfg(target_os = "macos")]
+        if ctx.input(|i| i.raw.hovered_files.iter().all(|f| f.path.as_deref().is_some_and(crate::mac::drag::dragging_out))) {
+            return;
+        }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-files")));
         let rect = ctx.content_rect().shrink(4.0);
         painter.rect_filled(rect, 8.0, theme::ACCENT.gamma_multiply(0.18));
@@ -1704,6 +1709,10 @@ impl eframe::App for App {
         if self.pending.is_none() {
             self.shortcuts(ctx);
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+            // A drag out of the library can end on it on macOS, where the drag doesn't hold the
+            // library up until it's dropped: the files it brings back are here already.
+            #[cfg(target_os = "macos")]
+            let dropped = crate::mac::drag::leave_out_dragged(dropped, |file| file.path());
             if !dropped.is_empty() {
                 self.drop_files(dropped);
             }

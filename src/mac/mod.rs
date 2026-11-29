@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod audio;
+pub mod drag;
 pub mod encode;
 pub mod hotkeys;
 pub mod notify;
