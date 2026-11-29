@@ -107,8 +107,8 @@ runs both on Windows, Linux and macOS and must pass. The suite has several layer
   it; after each release it also updates the previous release with `rsnip --update`.
 - **macOS**: CI's `macos` job, on GitHub's Apple Silicon runner (`macos-15`), runs clippy and
   `cargo test`, then packages the debug build with `installer/macos/build.sh` and checks the app,
-  disk image and zip with `ci/test-macos-app.sh`. The runner has no Screen Recording permission, no
-  camera and no one to answer macOS's prompts, so the tests that need the real screen, microphone,
+  disk image and zip with `ci/test-macos-app.sh`. The runner has no Screen Recording permission and
+  no one to answer macOS's prompts, so the tests that need the real screen, microphone,
   camera or a person are `#[ignore]`d; run them by hand on a Mac (see
   [Building](docs/building.md#by-hand-on-a-mac)). A few others skip themselves where the runner
   lacks something (no H.264 encoder, the Microphone permission not given, no sound output running
