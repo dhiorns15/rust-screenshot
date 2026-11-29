@@ -82,11 +82,38 @@ window without opening it, render it to a PNG:
 docker run --rm -v "$PWD:/work" -w /work -e CARGO_TARGET_DIR=/work/target/linux   -e "RSNIP_UI=size=1280x820 dock=bottom click=Text" -e RSNIP_UI_OUT=target/ui.png   rsnip-test cargo test render_window -- --ignored
 ```
 
+### By hand, on a Mac
+
+Some macOS tests need the real screen, microphone or camera, or a person, so `cargo test` leaves
+them out (`#[ignore]`), and CI's hosted Mac (which hasn't even the Screen Recording permission) never
+runs them.
+Run them in a terminal on the Mac itself: macOS asks for each permission for the terminal, which
+you allow in *System Settings → Privacy & Security* as for RSnip (see
+[Permissions](macos.md#permissions)). Each command runs only the ignored tests whose names contain
+its filter:
+
+| What it needs | Run |
+| --- | --- |
+| Screen Recording: screenshots and recordings of the display under the pointer, with the Mac's sound | `cargo test mac::screen -- --ignored`, `cargo test recorder::sck -- --ignored`, `cargo test record_mac::tests::records_an_area -- --ignored` |
+| The microphone, after a person has answered macOS's prompt once (`asks_for_the_microphone` shows it); `RSNIP_MICROPHONE` names one other than the default | `cargo test asks_for_the_microphone -- --ignored`, then `cargo test microphone -- --ignored` |
+| The camera (macOS asks the first time) | `cargo test camera::avf -- --ignored` |
+| Accessibility as well as Screen Recording: a scrolling capture of a window of the test's own, which moves the pointer | `cargo test mac::scroll -- --ignored` |
+| A person, to pick a display or window in macOS's picker | `cargo test shows_the_picker -- --ignored`, `cargo test records_what_is_picked -- --ignored` |
+| The speakers, on a quiet machine: sound played in real time | `cargo test plays_the_sound_in_real_time -- --ignored` |
+| The login keychain, unlocked | `cargo test secrets -- --ignored` |
+
+`recorder::sck` includes `a_minute_stays_in_step`, which records for a minute, and `for_measuring`
+(`RSNIP_RECORD_SECONDS`, `RSNIP_RECORD_FPS`, `RSNIP_RECORD_AREA`). Others measure or take a while
+rather than needing a permission: `cargo test --release encoding_speed -- --ignored --nocapture`
+and `decoding_speed` the same way, `cargo test --bin rsnip -- --ignored updates_a_built_app`
+(builds two copies of RSnip.app and updates one with the other), and `cargo test reads_a_screenshot
+-- --ignored --nocapture` with `RSNIP_OCR_FILE` naming a screenshot to read the text of.
+
 ## Releases
 
 To publish a release, bump `version` in `Cargo.toml`, commit, then `git tag vX.Y.Z && git push --tags`.
-The release workflow runs the tests and attaches the Windows installer, exe and zip, and a Linux
-build, to a new GitHub Release. It then installs the previous release on a fresh machine and checks
-that `rsnip --update` updates it to the new one. To try a release before it goes out, tag a release
+The release workflow runs the tests and attaches the Windows installer, exe and zip, a Linux
+build, and the macOS disk image and zip, to a new GitHub Release. It then installs the previous
+Windows release on a fresh machine and checks that `rsnip --update` updates it to the new one. To try a release before it goes out, tag a release
 candidate first, `vX.Y.Z-rc1`: it's published as a pre-release, which the update check offers only
 to those who turned on *Get release candidates* (see [CONTRIBUTING.md](../CONTRIBUTING.md#releases)).
