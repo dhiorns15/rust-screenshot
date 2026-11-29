@@ -1135,6 +1135,9 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         let movie = Movie::open(&path).unwrap();
+        let shown = movie.shown();
+        let gaps: Vec<(usize, f64)> = shown[0].windows(2).enumerate().filter(|(_, w)| w[1] - w[0] > 0.04).map(|(i, w)| (i, w[1] - w[0])).collect();
+        eprintln!("DIAG frames {} dropped {} changed {} file {} first {:?} last {:?} gaps {gaps:?}", written.frames, written.dropped, written.changed, movie.frames(), shown[0].first(), shown[0].last());
         assert_eq!((movie.width, movie.height), (200, 150));
         // About two seconds, however busy the Mac (it's stopped two seconds after it started).
         assert!((55..=75).contains(&written.frames), "{} frames", written.frames);

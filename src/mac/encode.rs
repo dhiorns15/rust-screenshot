@@ -125,7 +125,9 @@ pub struct Mp4 {
     /// Which inputs have been told there's no more.
     video_finished: bool,
     audio_finished: bool,
+    /// Frames, and pieces of sound, a recording dropped (see `drop_it`).
     dropped: u64,
+    dropped_sound: u64,
     /// Finished, or given up; otherwise dropping it gives up.
     done: bool,
 }
@@ -217,6 +219,7 @@ impl Mp4 {
                 video_finished: false,
                 audio_finished: false,
                 dropped: 0,
+                dropped_sound: 0,
                 done: false,
             })
         }
@@ -322,9 +325,14 @@ impl Mp4 {
         Ok(())
     }
 
-    /// How many frames and pieces of sound a recording dropped because the encoder wasn't ready.
+    /// How many frames a recording dropped because the encoder wasn't ready for them.
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// How many pieces of sound a recording dropped because the encoder wasn't ready for them.
+    pub fn dropped_sound(&self) -> u64 {
+        self.dropped_sound
     }
 
     /// Ends the file when the last frame is over (sound after that is cut off) and waits for it to
@@ -359,7 +367,7 @@ impl Mp4 {
     pub fn abandon(self) {}
 
     /// Whether a recording drops what has come for the video (or the sound), because its input
-    /// isn't ready for it within `REAL_TIME_WAIT` (counted in `dropped`). Converting, nothing is
+    /// isn't ready for it within `REAL_TIME_WAIT` (counted in `dropped` or `dropped_sound`). Converting, nothing is
     /// dropped. An error if the writer has stopped.
     fn drop_it(&mut self, video: bool) -> Result<bool, String> {
         let until = Instant::now() + REAL_TIME_WAIT;
@@ -370,7 +378,7 @@ impl Mp4 {
                 return Ok(false);
             }
             if Instant::now() >= until {
-                self.dropped += 1;
+                *if video { &mut self.dropped } else { &mut self.dropped_sound } += 1;
                 return Ok(true);
             }
             std::thread::sleep(Duration::from_micros(250));
