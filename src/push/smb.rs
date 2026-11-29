@@ -1,11 +1,12 @@
 //! SMB shares (Windows file sharing, Samba, a NAS). On Windows, a copy to the share's
-//! `\\server\share` path, signed in as the user given (else as you are). On Linux, Samba's
-//! `smbclient`, with the password in its environment rather than on its command line where other
-//! programs could see it.
+//! `\\server\share` path, signed in as the user given (else as you are). On Linux and macOS,
+//! Samba's `smbclient`, with the password in its environment rather than on its command line
+//! where other programs could see it.
 
 use std::path::Path;
 
-/// A folder on a share, and who to sign in as (no user: as you are on Windows, a guest on Linux).
+/// A folder on a share, and who to sign in as (no user: as you are on Windows, a guest on Linux
+/// and macOS).
 pub struct Share<'a> {
     /// "\\nas\shots", "//nas/shots" or "smb://nas/shots", maybe with folders after it.
     pub share: &'a str,
@@ -180,9 +181,17 @@ mod platform {
         Err(Some(format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
     }
 
+    /// What's said when there's no smbclient on the PATH.
+    #[cfg(not(target_os = "macos"))]
+    const MISSING: &str = "SMB needs Samba's smbclient: install the smbclient package (samba-client on Fedora)";
+    /// macOS has no smbclient of its own; Homebrew's samba package puts one in Homebrew's bin folder,
+    /// which a terminal Homebrew is set up in has on its PATH, but an app opened from Finder may not.
+    #[cfg(target_os = "macos")]
+    const MISSING: &str = "SMB needs Samba's smbclient, which macOS doesn't come with: install Homebrew's samba package (RSnip looks for smbclient in the folders on its PATH)";
+
     /// smbclient's complaint, as advice where it's a usual one.
     pub(super) fn explain(out: Option<&str>) -> String {
-        let Some(out) = out else { return "SMB needs Samba's smbclient: install the smbclient package (samba-client on Fedora)".into() };
+        let Some(out) = out else { return MISSING.into() };
         let has = |code: &str| out.contains(code);
         if has("NT_STATUS_LOGON_FAILURE") || has("NT_STATUS_WRONG_PASSWORD") {
             "The server didn't accept the user name or password".into()
@@ -249,7 +258,10 @@ mod tests {
         assert_eq!(platform::explain(Some("tree connect failed: NT_STATUS_BAD_NETWORK_NAME")), "The server has no share by that name");
         assert!(platform::explain(Some("do_connect: Connection to nohost failed (Error NT_STATUS_NOT_FOUND)")).starts_with("Couldn't reach"));
         assert!(platform::explain(Some("do_connect: Connection to nas failed (Error NT_STATUS_CONNECTION_RESET)")).starts_with("Lost touch"));
+        #[cfg(not(target_os = "macos"))]
         assert!(platform::explain(None).contains("install the smbclient package"));
+        #[cfg(target_os = "macos")]
+        assert!(platform::explain(None).contains("install Homebrew's samba package"));
     }
 
     #[cfg(windows)]

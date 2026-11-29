@@ -207,6 +207,19 @@ struct Field<'a> {
     multiline: bool,
 }
 
+/// An SMB share's User box, empty: Windows signs in as you are; elsewhere smbclient is run with no
+/// user or password (see `push::smb`), as a guest.
+#[cfg(not(target_os = "macos"))]
+const SMB_NO_USER: &str = "Empty to sign in as you are (a guest on Linux)";
+#[cfg(target_os = "macos")]
+const SMB_NO_USER: &str = "Empty to sign in as a guest";
+
+/// What an SMB share needs. A Mac needs smbclient as Linux does, and doesn't come with it.
+#[cfg(not(target_os = "macos"))]
+const SMB_HELP: &str = "A Windows or Samba share, a NAS's say. On Linux it needs Samba's smbclient.";
+#[cfg(target_os = "macos")]
+const SMB_HELP: &str = "A Windows or Samba share, a NAS's say. It needs Samba's smbclient, which macOS doesn't come with: Homebrew's samba package has it.";
+
 fn fields(kind: &mut Kind) -> Vec<Field<'_>> {
     let field = |label, hint, value| Field { label, hint, value, multiline: false };
     let lines = |label, hint, value| Field { label, hint, value, multiline: true };
@@ -246,7 +259,7 @@ fn fields(kind: &mut Kind) -> Vec<Field<'_>> {
         Kind::Smb { share, folder, user, public_url } => vec![
             field("Share", "\\\\nas\\shots", share),
             field("Folder", "Optional: in the share", folder),
-            field("User", "Empty to sign in as you are (a guest on Linux)", user),
+            field("User", SMB_NO_USER, user),
             field("Link to share", "Optional: where the pushed files can be opened, e.g. https://img.example.com/", public_url),
         ],
         Kind::Dropbox { app_key, folder, .. } => vec![
@@ -276,7 +289,7 @@ fn help(kind: &Kind) -> &'static str {
         Kind::Slack { .. } => "Your Slack app's Bot User OAuth Token (xoxb-…), with the files:write scope; invite the app to the channel. docs/destinations.md has an app manifest to start from.",
         Kind::PhotoPrism { .. } => "Settings > Account > Apps and Devices: an app password with full access, or the files and sessions scopes (and albums, for an album).",
         Kind::Ftps { .. } => "FTP over TLS: port 21 for explicit TLS, 990 for implicit. Plain FTP isn't offered, as it sends the password unencrypted.",
-        Kind::Smb { .. } => "A Windows or Samba share, a NAS's say. On Linux it needs Samba's smbclient.",
+        Kind::Smb { .. } => SMB_HELP,
         Kind::Dropbox { .. } => "Uses a free Dropbox app of your own, made as docs/destinations.md says: enter its App key, then sign in to Dropbox.",
         Kind::GoogleDrive { .. } => "Sign in with a code, on this computer or any other (a phone too). RSnip sees only the files and folders it puts in your Drive.",
         Kind::OneDrive { .. } => "Sign in with a code, on this computer or any other (a phone too). RSnip can reach only its own folder in your OneDrive, Apps/RSnip.",
