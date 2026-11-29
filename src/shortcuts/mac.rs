@@ -175,6 +175,7 @@ pub fn pressed(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Result<
 
 /// How long the Settings window counts as waiting for a key after it last said so: long enough to
 /// say so once a second, short enough that one which crashed doesn't keep shortcuts from working.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const WAITING: Duration = Duration::from_secs(3);
 
 /// How the Settings window, while it waits for a key, gets one that's already a shortcut: macOS
@@ -211,6 +212,17 @@ impl Relay {
         let _ = std::fs::remove_file(self.pressed_file());
     }
 
+    /// The key handed over, if there is one, which is then gone.
+    pub fn take(&self) -> Option<u32> {
+        let key = std::fs::read_to_string(self.pressed_file()).ok()?;
+        let _ = std::fs::remove_file(self.pressed_file());
+        key.trim().parse().ok()
+    }
+}
+
+/// The menu-bar icon's side, which only macOS has.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Relay {
     /// The window was waiting for a key as of `now`.
     pub fn waiting(&self, now: SystemTime) -> bool {
         let said = std::fs::read_to_string(self.waiting_file()).ok().and_then(|t| t.trim().parse::<u64>().ok());
@@ -226,17 +238,11 @@ impl Relay {
         let part = self.dir.join("shortcut-pressed.part");
         std::fs::write(&part, key.to_string()).and_then(|_| std::fs::rename(&part, self.pressed_file())).is_ok()
     }
-
-    /// The key handed over, if there is one, which is then gone.
-    pub fn take(&self) -> Option<u32> {
-        let key = std::fs::read_to_string(self.pressed_file()).ok()?;
-        let _ = std::fs::remove_file(self.pressed_file());
-        key.trim().parse().ok()
-    }
 }
 
 /// Said at `said`, it's still so at `now`: less than `WAITING` before (or after, for a clock set
 /// back).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn fresh(said: SystemTime, now: SystemTime) -> bool {
     match now.duration_since(said) {
         Ok(ago) => ago < WAITING,
