@@ -409,19 +409,16 @@ impl Pin {
                 painter.image(texture.id(), window.shrink(BORDER), uv, Color32::WHITE);
             }
         }
-        match &self.picture {
-            Ok(_) => {}
-            Err(why) => {
-                painter.rect_filled(window, 0.0, Color32::from_gray(36));
-                painter.rect_stroke(window.shrink(BORDER / 2.0), 0.0, egui::Stroke::new(BORDER, ACCENT), egui::StrokeKind::Middle);
-                // Labels, which say it to a screen reader too; they leave the clicks and drags to the
-                // window.
-                let label = |text: RichText| egui::Label::new(text).selectable(false).sense(Sense::hover());
-                let why = RichText::new(why.as_str()).size(13.5).color(Color32::from_gray(225));
-                ui.put(Rect::from_min_max(window.min + Vec2::splat(16.0), window.max - Vec2::new(16.0, 34.0)), label(why).wrap());
-                let hint = RichText::new("Esc or double-click to close").size(11.5).color(Color32::from_gray(150));
-                ui.put(Rect::from_min_max(Pos2::new(window.left() + 16.0, window.bottom() - 30.0), window.max - Vec2::new(16.0, 10.0)), label(hint));
-            }
+        if let Err(why) = &self.picture {
+            painter.rect_filled(window, 0.0, Color32::from_gray(36));
+            painter.rect_stroke(window.shrink(BORDER / 2.0), 0.0, egui::Stroke::new(BORDER, ACCENT), egui::StrokeKind::Middle);
+            // Labels, which say it to a screen reader too; they leave the clicks and drags to the
+            // window.
+            let label = |text: RichText| egui::Label::new(text).selectable(false).sense(Sense::hover());
+            let why = RichText::new(why.as_str()).size(13.5).color(Color32::from_gray(225));
+            ui.put(Rect::from_min_max(window.min + Vec2::splat(16.0), window.max - Vec2::new(16.0, 34.0)), label(why).wrap());
+            let hint = RichText::new("Esc or double-click to close").size(11.5).color(Color32::from_gray(150));
+            ui.put(Rect::from_min_max(Pos2::new(window.left() + 16.0, window.bottom() - 30.0), window.max - Vec2::new(16.0, 10.0)), label(hint));
         }
         let now = ctx.input(|i| i.time);
         if let Some((note, _)) = self.note.as_ref().filter(|(_, until)| now < *until) {
