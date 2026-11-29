@@ -41,9 +41,11 @@ jobs:
       - run: installer/smoke-test.ps1
         shell: pwsh
 
-  # The library, editor and background process on an Apple Silicon Mac. What macOS doesn't have yet
-  # (recording, the camera, playing MP4s) says so, and its tests skip; there's no capture test yet,
-  # as the runner has no Screen Recording permission. The debug build is packaged as RSnip.app, a
+  # Clippy and the tests on an Apple Silicon Mac. The runner has no Screen Recording permission and
+  # no one to answer macOS's prompts, so the tests that need the real screen, microphone, camera or
+  # a person are #[ignore]d (run them by hand on a Mac: docs/building.md), and a few skip themselves
+  # where the runner lacks something (an H.264 encoder, the Microphone permission, sound output to
+  # play through), listed by ci/skipped-tests.sh. The debug build is then packaged as RSnip.app, a
   # disk image and a zip, and checked without permissions (installer/macos/build.sh,
   # ci/test-macos-app.sh).
   macos:
