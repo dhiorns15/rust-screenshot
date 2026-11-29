@@ -390,9 +390,31 @@ page. **Done when:** an older local bundle updates itself from a test release.
   The real-screen pause test passes; choosing Pause from the menu with a real click is for a
   person. With it: the `record_mac` test follows the pane's name, and `--check-recording`'s
   microphone line says "or the app it was started from".
+- **E4 drag out:** built, reviewed (no fix round), `macos/e4-drag-out` pushed and merged into
+  integration. `mac/drag.rs` begins an AppKit dragging session of file URLs from the library's
+  view; it's always a copy. Dragging out has its own switch, `platform::DRAG_OUT` (Windows and
+  macOS); `EXTRAS` still gates the rest. AppKit keeps the mouse-up, so the source hands winit one
+  when the drag ends (inside the window, then a "pointer left", or egui never sees it). A drop
+  back on the library still arrives (answering "none" for drops inside the app doesn't stop
+  it), so the library leaves out the files of its own drag (`leave_out_dragged`). Tried with
+  synthetic mouse events: one file and two files to a Finder folder, back onto the library,
+  onto the menu bar. For a person: Esc to cancel, Mail/Messages/a browser, the built app.
+- **E5 `.mov`:** built, one fix round, reviewed, `macos/e5-mov` pushed and merged into
+  integration (clippy clean, 768 tests, Linux and Windows lint clean). On macOS only, `.mov` is
+  a library file (`Kind::Mov`): listed, played (length, size and sound asked of AVFoundation,
+  not `mp4.rs`), trimmed, saved as a GIF. Bring-in takes macOS's screen recordings too, but only
+  once the file is finished (its boxes add up, it has a `moov`, not fragmented): macOS writes
+  nothing while the screen is still, so the modified time alone would move one mid-recording.
+  "Screen Recording …" files count as recordings for clean-up and Move them here. Not tried on
+  a real macOS screen recording (none on this Mac): only on AVFoundation's and `avconvert`'s.
+- **Trimming fault found by E5 and fixed in shared `mp4.rs`:** a cut dropped the AAC roll sample
+  group (`sgpd`/`sbgp`) that AVFoundation writes, so every trimmed macOS recording played its
+  sound 44 ms early. A cut keeps a sound track's roll group now; a source without one cuts
+  exactly as before (tested). Whether Windows' or Linux's recordings carry the group, and so
+  change, is not known here. Other sample groups are still left out of a cut.
 - **Extras, being built** (one builder each, from integration, sharing finished worktrees' build
-  folders through a `target` symlink as the disk is nearly full): E5 `.mov` on `macos/e5-mov`, E4 drag out on
-  `macos/e4-drag-out`. Then E2 pin, E3 overlay. E6 waits for a certificate. Builders
+  folders through a `target` symlink as the disk is nearly full): E2 pin on `macos/e2-pin`, E3 overlay on
+  `macos/e3-overlay`. E6 waits for a certificate. Builders
   from E5 on don't edit the documents: one documents pass at the end.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
