@@ -24,7 +24,7 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_av_foundation::{
-    AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor, AVAssetWriterStatus, AVFileType, AVFileTypeMPEG4, AVFileTypeQuickTimeMovie, AVMediaTypeAudio, AVMediaTypeVideo, AVVideoAllowFrameReorderingKey,
+    AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor, AVAssetWriterStatus, AVFileType, AVFileTypeMPEG4, AVMediaTypeAudio, AVMediaTypeVideo, AVVideoAllowFrameReorderingKey,
     AVVideoAverageBitRateKey, AVVideoCodecKey, AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoColorPrimariesKey, AVVideoColorPrimaries_ITU_R_709_2, AVVideoColorPropertiesKey,
     AVVideoCompressionPropertiesKey, AVVideoExpectedSourceFrameRateKey, AVVideoHeightKey, AVVideoMaxKeyFrameIntervalDurationKey, AVVideoMaxKeyFrameIntervalKey, AVVideoProfileLevelH264HighAutoLevel,
     AVVideoProfileLevelKey, AVVideoTransferFunctionKey, AVVideoTransferFunction_ITU_R_709_2, AVVideoWidthKey, AVVideoYCbCrMatrixKey, AVVideoYCbCrMatrix_ITU_R_709_2,
@@ -69,10 +69,15 @@ pub enum Pace {
     Offline,
 }
 
-/// What `Mp4::new` makes of `path`: an MP4, or a QuickTime movie if its name ends in `.mov`.
+/// What `Mp4::new` makes of `path`: an MP4. In the tests, a path ending in `.mov` gets a QuickTime
+/// movie instead, as macOS's own screen recordings are.
+#[cfg_attr(not(test), allow(unused_variables))]
 fn file_type(path: &Path) -> &'static AVFileType {
-    let quicktime = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov"));
-    key(unsafe { if quicktime { AVFileTypeQuickTimeMovie } else { AVFileTypeMPEG4 } })
+    #[cfg(test)]
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
+        return key(unsafe { objc2_av_foundation::AVFileTypeQuickTimeMovie });
+    }
+    key(unsafe { AVFileTypeMPEG4 })
 }
 
 /// H.264 needs even dimensions: `Mp4::new` rounds down to them, as Windows' callers do.
@@ -146,8 +151,7 @@ unsafe impl Send for Mp4 {}
 impl Mp4 {
     /// Starts an MP4 at `path` (replacing any file there) of `width` × `height` (rounded down to
     /// even numbers) at `fps` frames a second, in HEVC if `hevc`, else H.264, with a sound track
-    /// fed by `audio` if `sound`. A path ending in `.mov` gets a QuickTime movie instead, as
-    /// macOS's own screen recordings are (only the tests make those).
+    /// fed by `audio` if `sound`. (The tests can make QuickTime movies too: see `file_type`.)
     pub fn new(path: &Path, width: u32, height: u32, fps: u32, hevc: bool, sound: bool, pace: Pace) -> Result<Mp4, String> {
         let start = |why: String| format!("Couldn't start the video encoder: {why}");
         let (width, height, fps) = (even(width), even(height), fps.max(1));
