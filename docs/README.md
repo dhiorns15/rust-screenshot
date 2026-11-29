@@ -11,9 +11,11 @@ The details behind [the README](../README.md), a page for each part of RSnip.
   API, and how to set up each.
 - [Settings](settings.md): what each section of the Settings window does, where settings are kept,
   release candidates and crash reports.
-- [Command line](command-line.md): the `rsnip` options on Windows and on Linux.
+- [Command line](command-line.md): the `rsnip` options on Windows, Linux and macOS.
 - [RSnip on Linux](linux.md): what works there, installing it, screenshots and recording, and what
   each needs.
+- [RSnip on macOS](macos.md): what works there, installing it, the permissions macOS asks for,
+  screenshots and recording, and the menu-bar icon.
 - [Troubleshooting](troubleshooting.md): when something doesn't work as it should.
 - [Building](building.md): building RSnip from source, running the tests and publishing a release.
 
