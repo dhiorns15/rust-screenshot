@@ -224,9 +224,10 @@ mod tests {
 
     #[test]
     fn says_where_to_allow_screen_recording() {
+        // The pane as this macOS names it (see `screen::pane`).
         assert_eq!(
             screen::refused(),
-            "macOS didn't let RSnip see the screen. Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Screen & System Audio Recording."
+            format!("macOS didn't let RSnip see the screen. Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > {}.", screen::pane())
         );
     }
 

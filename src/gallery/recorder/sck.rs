@@ -1146,7 +1146,7 @@ pub fn check(hevc: bool) -> Result<String, String> {
     } else {
         let may = match audio::microphone_permission() {
             audio::Permission::Allowed => "RSnip may use them.".to_string(),
-            audio::Permission::Refused => "macOS doesn't let RSnip use them: allow it under System Settings > Privacy & Security > Microphone.".to_string(),
+            audio::Permission::Refused => "macOS doesn't let RSnip use them: allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Microphone.".to_string(),
             audio::Permission::Restricted => "This Mac's restrictions don't let RSnip use them.".to_string(),
             audio::Permission::NotAsked => "RSnip hasn't asked to use them yet.".to_string(),
         };

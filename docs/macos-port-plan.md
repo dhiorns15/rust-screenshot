@@ -380,10 +380,19 @@ page. **Done when:** an older local bundle updates itself from a test release.
   when E1 lands, which has that file); `sck.rs`'s microphone note leaves out "or the app it was
   started from"; `push/mod.rs:121`'s comment; and for the documents: SMB on a Mac in
   `docs/destinations.md`, and the Windows-only rows of `docs/settings.md`'s General section.
+- **E1 pause:** built, reviewed (no fix round), `macos/e1-pause` pushed and merged into
+  integration (clippy clean, 748 tests, the recorder's tests 8 runs of 8). While an MP4 is
+  recording the icon's menu has "Pause recording" / "Resume recording"; the paused stretch is left
+  out of picture and sound (`sck::PauseSwitch`, `Pauses`); `record_mac::Pausing` gives the menu
+  the recording's switch, so the shared loop is untouched. Known gaps: **a GIF can't be paused**
+  (the shared `write_gif` times frames by when they arrive; its menu shows only Stop); the
+  30-minute limit counts paused time (Windows counts recorded time); there's no time display.
+  The real-screen pause test passes; choosing Pause from the menu with a real click is for a
+  person. With it: the `record_mac` test follows the pane's name, and `--check-recording`'s
+  microphone line says "or the app it was started from".
 - **Extras, being built** (one builder each, from integration, sharing finished worktrees' build
-  folders through a `target` symlink as the disk is nearly full): E1 pause on `macos/e1-pause`
-  (the menu toggles a switch the recorder owns; the shared loop is untouched), E5 `.mov` on
-  `macos/e5-mov`. Then E4 drag out, E2 pin, E3 overlay. E6 waits for a certificate. Builders
+  folders through a `target` symlink as the disk is nearly full): E5 `.mov` on `macos/e5-mov`, E4 drag out on
+  `macos/e4-drag-out`. Then E2 pin, E3 overlay. E6 waits for a certificate. Builders
   from E5 on don't edit the documents: one documents pass at the end.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
