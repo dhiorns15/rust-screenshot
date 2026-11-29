@@ -166,6 +166,9 @@ fn file_url(path: &Path) -> Option<Retained<NSURL>> {
 
 /// What a drag of RSnip's files may do where it's dropped: copy them, outside RSnip. Inside it,
 /// nothing: the only window that takes dropped files is the library they're from, which has them.
+/// (AppKit asks for both as the drag begins, and still lets the library's window take a drop as a
+/// copy, as winit's window takes any; so the library leaves out its own files itself, see
+/// `leave_out_dragged`.)
 fn allowed(context: NSDraggingContext) -> NSDragOperation {
     if context == NSDraggingContext::OutsideApplication {
         NSDragOperation::Copy
@@ -254,16 +257,31 @@ impl Source {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Hands the library window the mouse button's release that AppKit kept, at `at` (on the
-    /// screen), as Windows' drag does. It's given to the window's view (winit's) directly: AppKit
-    /// wouldn't pass on a release it hadn't seen the press of, which is how it sees this one.
+    /// Hands the library window the mouse button's release that AppKit kept, as Windows' drag
+    /// does, `at` being where it was let go (on the screen). It's given to the window's view
+    /// (winit's) directly: AppKit wouldn't pass on a release it hadn't seen the press of, which is
+    /// how it sees this one. egui only takes a release where it knows the pointer is, in the
+    /// window, and winit doesn't say where it is when it's outside with no button held; so a
+    /// release outside is given at the nearest place inside, then the pointer is said to have
+    /// left.
     fn let_go(&self, at: NSPoint) {
         let window = self.ivars();
         let Some(view) = window.contentView() else { return };
-        if let Some(event) = left_mouse(NSEventType::LeftMouseUp, window, window.convertPointFromScreen(at)) {
-            view.mouseUp(&event);
+        let at = view.convertPoint_fromView(window.convertPointFromScreen(at), None);
+        let size = view.bounds().size;
+        let inside = within(at, size);
+        let Some(event) = left_mouse(NSEventType::LeftMouseUp, window, view.convertPoint_toView(inside, None)) else { return };
+        view.mouseUp(&event);
+        if inside != at {
+            view.mouseExited(&event);
         }
     }
+}
+
+/// The place nearest `at` in a view of `size` (both in the view's coordinates).
+fn within(at: NSPoint, size: NSSize) -> NSPoint {
+    let last = |length: f64| (length - 1.0).max(0.0);
+    NSPoint::new(at.x.clamp(0.0, last(size.width)), at.y.clamp(0.0, last(size.height)))
 }
 
 #[cfg(test)]
@@ -300,6 +318,15 @@ mod tests {
         assert_eq!(begin(None, std::slice::from_ref(&path)), Err("There's no library window to drag them from".into()));
         std::fs::remove_file(&path).unwrap();
         assert!(!dragging_out(&path), "no drag was noted");
+    }
+
+    #[test]
+    fn the_release_is_handed_over_inside_the_window() {
+        let size = NSSize::new(900.0, 700.0);
+        assert_eq!(within(NSPoint::new(300.0, 200.0), size), NSPoint::new(300.0, 200.0), "let go of inside: there");
+        assert_eq!(within(NSPoint::new(1250.0, 350.0), size), NSPoint::new(899.0, 350.0), "outside to the right: at the edge");
+        assert_eq!(within(NSPoint::new(-40.0, -10.0), size), NSPoint::new(0.0, 0.0));
+        assert_eq!(within(NSPoint::new(100.0, 9000.0), size), NSPoint::new(100.0, 699.0));
     }
 
     #[test]
