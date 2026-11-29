@@ -425,7 +425,12 @@ pub(crate) mod tests {
             Ok(mp4) => Box::new(mp4),
             Err(e) => return crate::testing::skipped(e),
         };
-        mp4.frame(&frames(1, 64, 48)[0], Duration::ZERO).unwrap();
+        // Half a second of frames, as the other tests give it: with only one, Media Foundation's
+        // encoder now and then has nothing for the file by the time it's finished ("no samples were
+        // processed by the sink"), which failed this test about one run in twenty on CI.
+        for (i, img) in frames(15, 64, 48).iter().enumerate() {
+            mp4.frame(img, Duration::from_millis(i as u64 * 1000 / 30)).unwrap();
+        }
         mp4.audio(&[1, 2, 3, 4], Duration::ZERO).unwrap();
         mp4.finish().unwrap();
         let bytes = std::fs::read(&path).unwrap();
