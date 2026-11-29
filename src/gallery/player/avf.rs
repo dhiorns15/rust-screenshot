@@ -197,13 +197,25 @@ fn start(path: &Path, from: Duration, due: Instant) -> Option<(Sound, std::threa
     let (stop, ready, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
     let (path, thread_stop, thread_ready, failing) = (path.to_owned(), stop.clone(), ready.clone(), failed.clone());
     let thread = std::thread::spawn(move || {
-        if let Err(e) = unsafe { play(&path, from, due, &thread_stop, &thread_ready) } {
+        if let Err(e) = caught(|| unsafe { play(&path, from, due, &thread_stop, &thread_ready) }) {
             *failing.lock().unwrap() = Some(format!("Couldn't play the sound: {e}"));
         }
         // Played or not, there's nothing more to wait for.
         thread_ready.store(true, Ordering::Relaxed);
     });
     Some((Sound::new(ready, Stop(stop)).failing(failed), thread))
+}
+
+/// What `work` came to, or what it threw: `AVAudioEngine` throws an Objective-C exception rather
+/// than failing when the Mac's sound output isn't running ("player did not see an IO cycle") or has
+/// a form it can't play to, and Rust ends the program when one reaches it. What `work` had made is
+/// dropped as the exception passes.
+fn caught<R>(work: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
+    match objc2::exception::catch(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => result,
+        Err(Some(thrown)) => Err(thrown.to_string()),
+        Err(None) => Err("AVFoundation didn't say why".into()),
+    }
 }
 
 /// Stops the sound's thread when dropped (which it notices within a few milliseconds).
@@ -638,6 +650,20 @@ mod tests {
             crate::testing::skipped(why);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What AVFoundation throws is why the sound can't be played, not the end of RSnip.
+    #[test]
+    fn what_the_sound_throws_is_said_not_fatal() {
+        assert_eq!(caught(|| Ok(5)), Ok(5));
+        assert_eq!(caught(|| Err::<(), _>("it has none".to_owned())), Err("it has none".to_owned()));
+        // As `AVAudioPlayerNode` does when the output isn't running: an NSException.
+        let thrown = caught(|| {
+            let none = NSArray::<NSString>::new();
+            Ok(none.objectAtIndex(3).len())
+        });
+        let why = thrown.expect_err("there's no fourth of none");
+        assert!(why.contains("beyond bounds"), "{why}");
     }
 
     /// How the sound is kept in step, without playing it: what's left out when it's late and
