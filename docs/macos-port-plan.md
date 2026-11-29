@@ -325,8 +325,29 @@ page. **Done when:** an older local bundle updates itself from a test release.
   comes to the front for an accessory app, and what `contentRect` holds for a picked display
   before macOS 15.2 (`Source::picked_display` accepts either reading).
 - **Integration after P10:** clippy clean, 734 tests pass, Linux and Windows lint clean.
-- **P14:** the documents are being written on `macos/p14-docs`; the end-to-end pass waits for the
-  owner at the unlocked Mac.
+- **P14, documents:** written, reviewed against the code (labels, defaults, limits and paths
+  checked by search), branch `macos/p14-docs` pushed and merged into integration: `docs/macos.md`
+  (new), README, the docs index, command line, capturing, settings, building (the by-hand
+  tests), troubleshooting, CONTRIBUTING and the issue forms. They describe what the app is built
+  to do; what no person has tried yet is listed under P10 and P11 above.
+- **P14, end-to-end pass:** not done. It needs the owner at the unlocked Mac, from a bundle
+  built by `installer/macos/build.sh` (see "End-to-end verification" below).
+- **Found while writing the documents, not fixed** (small; for a follow-up pass):
+  1. `src/mac/screen.rs` and every message naming "Screen & System Audio Recording": that is the
+     pane's name from macOS 15; macOS 14 calls it "Screen Recording". The documents give both.
+  2. `src/mac/hotkeys.rs`: a shortcut macOS refuses (another app holds it) is only reported on
+     stderr; Settings → Shortcuts shows it as set and it does nothing.
+  3. `src/push/smb.rs:185` and `settings_window/push.rs:279`: the missing-`smbclient` hint and
+     "On Linux it needs Samba's smbclient" speak of Linux only; a Mac needs it too.
+  4. `src/push/sftp.rs`: the "SFTP needs OpenSSH's sftp" message names Windows and Linux only.
+  5. `.github/workflows/ci.yml:44-48`: the macOS job's comment still says recording, the camera
+     and playing MP4s aren't there.
+  6. `.github/workflows/release.yml:189`: the `candidates` job needs `[linux, update]` but not
+     `macos`, so release-candidate pages are deleted even if the macOS assets failed to upload.
+  7. Stale module comments: `src/main.rs:3-6`, `gallery/background/mod.rs:1-7`,
+     `gallery/screenshot.rs:1-6` and `:41` (Linux and X11 only).
+  8. `docs/settings.md`, General: "System (follows Windows' light or dark mode)" shows on every
+     system.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
 
