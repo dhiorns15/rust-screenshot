@@ -2,7 +2,7 @@
 
 ## What works on macOS
 
-RSnip runs on Apple Silicon Macs (M1 or later) with macOS 14 or later. The library and editor work
+RSnip runs on Apple Silicon Macs with macOS 14 or later. The library and editor work
 as on the other systems, and RSnip takes screenshots (a region, all screens, the last area, text and
 QR codes, scrolling captures) and records the screen, with the Mac's sound, your microphone and your
 camera. Everything is done with what macOS has built in: there's nothing else to install. It keeps
@@ -59,7 +59,7 @@ windows, or show notifications. RSnip asks for each when you first use what need
 | *Microphone* | Recordings with *Microphone* on | Just before the first such recording starts. RSnip waits up to a minute for an answer, then records without it |
 | *Camera* | The camera's bubble | When the bubble first opens: for a recording with *Camera* on, on the capture panel's Video tab, or with `rsnip --camera` |
 | *Accessibility* | Scrolling capture, which turns the mouse wheel in another app's window | The first scrolling capture. That one stops, and the notification says where to allow it; after that, a scrolling capture without it opens the right pane |
-| Notifications | Every "saved" or "copied" message | The first time RSnip.app has something to say |
+| Notifications | RSnip's messages: "Screenshot copied to clipboard", "Recording saved", and why something didn't work | The first time RSnip.app has something to say |
 
 The first four are in *System Settings → Privacy & Security*; notifications are in *System Settings
 → Notifications*. Keyboard shortcuts need no permission. Whenever one is missing, RSnip's message
@@ -67,9 +67,9 @@ says which pane to allow it in, so nothing fails without a word. With notificati
 not answered yet, RSnip still shows its messages through AppleScript, as from Script Editor; it
 always does when it isn't run as RSnip.app.
 
-macOS gives each permission to the app RSnip runs as: **RSnip.app** when it's opened from Finder,
-the Dock, or started at sign-in. Run `rsnip` from a terminal (as `cargo run` does) and
-it's the terminal that's asked, and allowed, for everything RSnip starts from there, the menu-bar
+macOS gives each permission to the app RSnip runs as: **RSnip.app** when it's opened from Finder
+or the Dock, or started at sign-in. Run `rsnip` from a terminal (as `cargo run` does) and it's the
+terminal that's asked, and allowed, for everything RSnip starts from there, the menu-bar
 icon included. A command run in a terminal while the menu-bar icon is already running from
 RSnip.app, such as `rsnip --region`, is handed to the icon, so RSnip.app's permissions apply.
 
@@ -150,8 +150,9 @@ screen or window, macOS shows its own picker, as it does for screen sharing, to 
 a window. The icon gets a red dot while recording: click it (or *Stop recording* in its menu, or run
 the command again, or take a screenshot) to finish. The recording, mouse pointer included, is saved
 to RSnip's folder in the format set in *Settings → Recording* and copied as a file, ready to paste,
-and a "Recording saved" notification says so. If macOS stops it part way through (the display goes, or you stop sharing
-from macOS's own controls), what was recorded until then is kept and the notification says so.
+and a "Recording saved" notification says so. If macOS stops it part way through (the display
+goes, or you stop sharing from macOS's own controls), what was recorded until then is kept and the
+notification says so.
 
 Recordings are MP4s, H.264 or H.265 at 15, 24, 30 or 60 frames a second, or GIFs (12 frames a
 second, no sound). There's no WebM on macOS. Recordings stop by themselves after 30 minutes.
@@ -187,8 +188,10 @@ notification says why.
 
 Closing the library leaves RSnip's icon in the menu bar. Click it to open the capture panel just
 below it, to take a screenshot or start a recording with the options that matter for it (see
-*Capture panel* in [Capturing](capturing.md#usage)); while recording, clicking it stops the
-recording. Right-click it, or Control-click it, for its menu:
+*Capture panel* in [Capturing](capturing.md#usage)). On a Mac the panel opens below the icon each
+time, wherever you dragged it before, and its Image tab has only *Open in editor* and *Save to
+folder*. While recording, clicking the icon stops the recording. Right-click it, or Control-click
+it, for its menu:
 
 - *Record screen or window…*, *Record an area…* and *Scrolling capture…* (*Stop recording* instead,
   while recording)
