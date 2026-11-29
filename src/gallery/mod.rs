@@ -36,6 +36,9 @@ mod dragout;
 mod gallery;
 mod info;
 mod library;
+/// Windows' pin is its own (`crate::pin`); this is macOS's, tested everywhere.
+#[cfg(any(target_os = "macos", test))]
+mod pin;
 mod platform;
 mod player;
 mod pushing;
@@ -53,6 +56,8 @@ pub(crate) mod words;
 pub use auto_push::start as start_auto_push;
 pub use camera::run as run_camera;
 pub use capture_panel::run as run_capture_panel;
+#[cfg(target_os = "macos")]
+pub use pin::{run as run_pin, TEMPORARY as PIN_TEMPORARY};
 pub use settings_window::run as run_settings;
 #[cfg(not(windows))]
 pub use background::{capture, quit as quit_background, record, run as run_background};
@@ -1539,7 +1544,7 @@ impl App {
                 ui.close();
             }
         }
-        if platform::EXTRAS {
+        if platform::PIN {
             let pin = ui.button(theme::label(icon::PUSH_PIN, "Pin to screen"));
             if pin.on_hover_text("Keep the image on top of other windows for reference").clicked() {
                 self.pin();

@@ -173,7 +173,7 @@ pub struct Sandbox {
     pub copied: Option<String>,
     /// The files last put on the clipboard, which pasting a picture looks through.
     pub copied_files: Vec<PathBuf>,
-    /// A picture on the clipboard, as another app would have copied it, for pasting.
+    /// A picture on the clipboard, as another app (or a pin) would have copied it, for pasting.
     pub clipboard_image: Option<RgbaImage>,
     /// Files, folders and links opened in other apps.
     pub opened: Vec<PathBuf>,
@@ -711,6 +711,18 @@ impl Env {
             }
         };
         Ok(files.iter().find_map(|file| super::read_picture(file)))
+    }
+
+    /// Puts a picture on the clipboard (a pin's; the editor copies through `platform::copy_image`).
+    #[cfg(any(target_os = "macos", test))]
+    pub fn copy_image(&self, img: &RgbaImage) -> Result<(), String> {
+        match &self.sandbox {
+            Some(s) => {
+                s.borrow_mut().clipboard_image = Some(img.clone());
+                Ok(())
+            }
+            None => platform::copy_image(img),
+        }
     }
 
     /// Puts files on the clipboard, to paste into a folder, chat or email.

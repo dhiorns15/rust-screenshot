@@ -175,7 +175,7 @@ fn export_menu_offers_what_this_system_supports() {
     settle(&mut h);
     assert!(h.query_by_label_contains("Save copy…").is_some());
     assert!(h.query_by_label_contains("Save copy as JPG").is_some());
-    assert_eq!(h.query_by_label_contains("Pin to screen").is_some(), cfg!(windows), "Windows only");
+    assert_eq!(h.query_by_label_contains("Pin to screen").is_some(), cfg!(any(windows, target_os = "macos")), "on Windows and macOS");
     h.get_by_label_contains("Copy as file").click();
     settle(&mut h);
     let copied = h.state().env.sandboxed().copied_files.clone();
@@ -783,6 +783,7 @@ fn the_gallery_has_the_right_click_menu() {
         assert!(shows(&h, item), "{item}");
     }
     assert!(h.query_by_label_contains("Push to").is_some());
+    assert_eq!(shows(&h, "Pin to screen"), cfg!(any(windows, target_os = "macos")), "on Windows and macOS");
     click(&mut h, "Show in folder");
     assert_eq!(h.state().env.sandboxed().shown_in_folder, [h.state().env.dir.join("Screenshot b.png")]);
 }

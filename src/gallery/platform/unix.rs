@@ -17,8 +17,11 @@ use image::RgbaImage;
 use super::legacy_save_folder;
 use super::{runtime_dir, settings_path};
 
-/// Pinning is Windows-only. (Dragging files out has a switch of its own, `DRAG_OUT`.)
+/// Windows' extras aren't here. (Pinning and dragging files out have switches of their own, `PIN`
+/// and `DRAG_OUT`.)
 pub const EXTRAS: bool = false;
+// What Linux says of pinning and dragging out (macOS has both).
+#[cfg(not(target_os = "macos"))]
 const NOT_HERE: &str = "Not available on this system";
 
 pub(super) fn home() -> PathBuf {
@@ -740,10 +743,16 @@ pub fn local_time(t: SystemTime) -> (i32, u32, u32, u32, u32) {
     (tm.tm_year + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32, tm.tm_hour as u32, tm.tm_min as u32)
 }
 
+/// Pictures can't be pinned to the screen on Linux.
+#[cfg(not(target_os = "macos"))]
+pub const PIN: bool = false;
+
+#[cfg(not(target_os = "macos"))]
 pub fn pin(_img: &RgbaImage) -> Result<(), String> {
     Err(NOT_HERE.into())
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn pin_file(_path: &Path) {}
 
 /// What's missing for recording, if anything (see `recorder::problem`).

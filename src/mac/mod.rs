@@ -9,6 +9,7 @@ pub mod audio;
 pub mod drag;
 pub mod encode;
 pub mod hotkeys;
+pub mod menu;
 pub mod notify;
 pub mod ocr;
 pub mod screen;
