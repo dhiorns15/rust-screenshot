@@ -9,8 +9,8 @@ If Print Screen still opens the Windows Snipping Tool, turn off
 
 **A screenshot or recording says "macOS didn't let RSnip see the screen".** Screen Recording was
 refused, or hasn't been allowed yet: macOS asks only once. Turn RSnip on under *System Settings →
-Privacy & Security → Screen & System Audio Recording* (a screenshot opens that pane itself after the
-first time). The same goes for the microphone (*Microphone*), the camera (*Camera*) and scrolling
+Privacy & Security → Screen & System Audio Recording* (*Screen Recording* on macOS 14; a
+screenshot opens that pane itself after the first time). The same goes for the microphone (*Microphone*), the camera (*Camera*) and scrolling
 capture (*Accessibility*): the "Recording saved" notification, or the one saying why a capture
 stopped, names the pane. If RSnip runs from a terminal, it's the terminal that has to be allowed
 (see [Permissions](macos.md#permissions)). If RSnip is allowed and still says it isn't, quit it

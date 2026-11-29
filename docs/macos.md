@@ -55,7 +55,7 @@ windows, or show notifications. RSnip asks for each when you first use what need
 
 | Permission | What needs it | When it's asked for |
 | --- | --- | --- |
-| *Screen & System Audio Recording* | Every screenshot, scrolling capture and recording, and the Mac's sound in recordings | The first time you capture or record. That first one stops, and a notification says where to allow it; after that, a screenshot without it opens the right pane of System Settings |
+| *Screen & System Audio Recording* (*Screen Recording* on macOS 14) | Every screenshot, scrolling capture and recording, and the Mac's sound in recordings | The first time you capture or record. That first one stops, and a notification says where to allow it; after that, a screenshot without it opens the right pane of System Settings |
 | *Microphone* | Recordings with *Microphone* on | Just before the first such recording starts. RSnip waits up to a minute for an answer, then records without it |
 | *Camera* | The camera's bubble | When the bubble first opens: for a recording with *Camera* on, on the capture panel's Video tab, or with `rsnip --camera` |
 | *Accessibility* | Scrolling capture, which turns the mouse wheel in another app's window | The first scrolling capture. That one stops, and the notification says where to allow it; after that, a scrolling capture without it opens the right pane |
