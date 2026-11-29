@@ -185,9 +185,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # Once a release is out in full, its candidates' pages only clutter the list of releases: they're
-  # deleted, and their tags kept (the release notes and links to their commits still work).
+  # deleted, and their tags kept (the release notes and links to their commits still work). "In
+  # full" is every job above having succeeded: if one fails (a platform's files weren't uploaded,
+  # say), this job is skipped and the candidates stay. Each of them runs for a release like this
+  # (`update` has the same condition as this job), so none is skipped where this one should run.
   candidates:
-    needs: [linux, update]
+    needs: [linux, macos, update]
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     steps:
