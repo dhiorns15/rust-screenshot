@@ -332,6 +332,22 @@ page. **Done when:** an older local bundle updates itself from a test release.
   to do; what no person has tried yet is listed under P10 and P11 above.
 - **P14, end-to-end pass:** not done. It needs the owner at the unlocked Mac, from a bundle
   built by `installer/macos/build.sh` (see "End-to-end verification" below).
+- **Tried on the real screen once the Mac was unlocked (integration build, run from iTerm):**
+  - P9 and P10's by-hand tests that need no person: 9 of 9 pass (`record_mac::records_an_area_*`
+    with sound and with the camera's stand-in; `sck`: the display with its sound, an area, a
+    still screen, a GIF, HEVC, stopped at once), 0 frames dropped.
+  - P11: with only the icon running, Control-Option-Command-8 set for "Capture all screens" in
+    the settings file took a screenshot; changed to …-9 while the icon ran, the old key did
+    nothing and the new one took a screenshot. Keys sent through System Events.
+  - P10: `rsnip --record` with the icon running opened the area picker, Enter took the whole
+    display, it recorded, and `rsnip --record` again stopped it: a 6 s MP4, 3274 × 2048, H.264
+    with one AAC track, in the screenshots folder.
+  - **Still for a person:** dragging an area in the picker; `--record-screen` and the system
+    picker (a display and a window); the camera's real bubble and where it lands; the microphone
+    prompt; recording started from the icon's menu and the capture panel; `--record` with no
+    icon running; setting a shortcut in the Settings window, and re-using a key that's already a
+    shortcut (the hand-over); Shift-Command-2 itself; and everything in a built `RSnip.app`
+    rather than from the terminal.
 - **Found while writing the documents, not fixed** (small; for a follow-up pass):
   1. `src/mac/screen.rs` and every message naming "Screen & System Audio Recording": that is the
      pane's name from macOS 15; macOS 14 calls it "Screen Recording". The documents give both.
