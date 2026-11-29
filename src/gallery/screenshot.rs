@@ -1,8 +1,9 @@
 //! Screenshots on Linux and macOS: `rsnip --full`, `--region`, `--text`, `--last` and (on X11 and
 //! macOS) `--scroll`, as on Windows. On Linux the desktop's screenshot portal takes the screenshot
-//! (see `portal::screenshot`; `grab` for when it won't), on macOS ScreenCaptureKit (see
-//! `mac::screen`); RSnip's own picker (see `pick_area`) chooses the part of it, and the result is
-//! copied, saved and opened in the editor as Settings says. The background icon's process does it
+//! (see `portal::screenshot`; `grab` for when it won't), on macOS ScreenCaptureKit takes one of
+//! every display at once (see `mac::screen::freeze`); RSnip's own picker (see `pick_area`) chooses
+//! the part of it, on macOS on whichever display, and the result is copied, saved and opened in
+//! the editor as Settings says. The background icon's process does it
 //! all (see `background`): on Linux the clipboard only holds what was copied for as long as the
 //! process that copied it lives.
 
@@ -13,9 +14,13 @@ use std::time::Duration;
 
 use image::RgbaImage;
 
-use super::background::{notify, pick_area, tell_library};
+#[cfg(not(target_os = "macos"))]
+use super::background::pick_area;
+use super::background::{notify, tell_library};
 use super::env::ReadWords;
 use super::pick_area::Purpose;
+#[cfg(target_os = "macos")]
+use super::picking::{self, Picked};
 use super::platform;
 #[cfg(not(any(windows, target_os = "macos")))]
 use super::portal::{self, ScreenCast, Sources};
@@ -131,6 +136,7 @@ pub fn take(capture: Capture) -> bool {
 
 /// The screenshot, and the part of it `mode` wants, picked if need be; `None` if the desktop
 /// declined or the picker was cancelled.
+#[cfg(not(target_os = "macos"))]
 fn shoot(mode: Mode) -> Result<Option<RgbaImage>, String> {
     if mode == Mode::Scroll {
         return scrolled();
@@ -152,6 +158,74 @@ fn shoot(mode: Mode) -> Result<Option<RgbaImage>, String> {
     Ok(Some(image::imageops::crop_imm(&screen, area.x, area.y, area.width, area.height).to_image()))
 }
 
+/// The screenshot on macOS, and the part of it `mode` wants: all the displays as one image for
+/// `--full`; otherwise every display frozen at once and the part picked on whichever of them (the
+/// last area, for `--last`, on the display under the pointer if it was picked on one that size).
+/// `None` if the picker was cancelled.
+#[cfg(target_os = "macos")]
+fn shoot(mode: Mode) -> Result<Option<RgbaImage>, String> {
+    use crate::mac::screen;
+    if mode == Mode::Scroll {
+        return scrolled();
+    }
+    may_record()?;
+    if mode == Mode::Full {
+        return screen::capture_all().map(Some);
+    }
+    let frozen = screen::freeze()?;
+    let crop = |shot: &RgbaImage, area: Area| image::imageops::crop_imm(shot, area.x, area.y, area.width, area.height).to_image();
+    let under_pointer = &frozen.shots[0].1;
+    let size = under_pointer.dimensions();
+    if mode == Mode::Last {
+        if let Some(area) = last_area(platform::text_setting(LAST_AREA).as_deref(), size) {
+            return Ok(Some(crop(under_pointer, area)));
+        }
+    }
+    // Nothing picked yet, or on another screen setup: pick one as usual.
+    let purpose = if mode == Mode::Text { Purpose::Text } else { Purpose::Capture };
+    let Some(picked) = pick_frozen(&frozen, purpose)? else { return Ok(None) };
+    let Some((_, shot, area)) = picked_on(&frozen.shots, picked) else { return Ok(None) };
+    platform::set_text_setting(LAST_AREA, &format!("{} {} {} {} {}x{}", area.x, area.y, area.width, area.height, shot.width(), shot.height()));
+    Ok(Some(crop(shot, area)))
+}
+
+/// The display among `shots` that `picked` was picked on, its screenshot, and the area of it; `None`
+/// if it isn't one of them, or the area isn't on it.
+#[cfg(target_os = "macos")]
+fn picked_on(shots: &[(crate::mac::screen::Display, RgbaImage)], picked: Picked) -> Option<(&crate::mac::screen::Display, &RgbaImage, Area)> {
+    let (display, shot) = shots.get(picked.frame)?;
+    let a = picked.area;
+    let area = Area { x: a.x, y: a.y, width: a.width, height: a.height };
+    inside(area, shot.dimensions()).then_some((display, shot, area))
+}
+
+/// Shows every display of `frozen` in the picker at once (see `pick_area::Request`), with the
+/// windows that were on them to click and the magnifier as Settings has it; what was picked, or
+/// `None` if it was cancelled. Its files are in the runtime folder while it's open.
+#[cfg(target_os = "macos")]
+pub(super) fn pick_frozen(frozen: &crate::mac::screen::Frozen, purpose: Purpose) -> Result<Option<Picked>, String> {
+    use crate::mac::screen;
+    let dir = platform::runtime_dir();
+    let stem = format!("area-{}", std::process::id());
+    // Each named for its display, so the picker opens a window on it.
+    let frames: Vec<PathBuf> = frozen.shots.iter().map(|(display, _)| dir.join(screen::frame_name(&stem, display))).collect();
+    let windows = dir.join(format!("{stem}-windows.txt"));
+    let on_each: Vec<Vec<picking::Area>> = frozen.shots.iter().map(|(display, _)| picking::on_display(&frozen.windows, &display.place())).collect();
+    let request = super::pick_area::Request { frames, purpose, windows: Some(windows.clone()), magnifier: options::SHOW_MAGNIFIER.read(platform::setting) };
+    let written = std::fs::write(&windows, picking::write_windows(&on_each)).map_err(|e| format!("Can't write {}: {e}", windows.display())).and_then(|()| {
+        // Written side by side: there's one for each display, and someone is waiting.
+        std::thread::scope(|s| {
+            let writing: Vec<_> = frozen.shots.iter().zip(&request.frames).map(|((_, shot), file)| s.spawn(move || write_png(shot, file))).collect();
+            writing.into_iter().try_for_each(|w| w.join().unwrap_or_else(|_| Err("Couldn't write the screenshot".into())))
+        })
+    });
+    let picked = written.map(|()| super::background::pick(&request));
+    for file in request.frames.iter().chain([&windows]) {
+        let _ = std::fs::remove_file(file);
+    }
+    picked
+}
+
 /// A scrolling capture: the part that scrolls is picked on the screen as the X server has it, where
 /// it's then scrolled and read (see `scroll`); `None` if the picker was cancelled.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -162,10 +236,10 @@ fn scrolled() -> Result<Option<RgbaImage>, String> {
     super::scroll::capture(area).map(Some)
 }
 
-/// A scrolling capture on macOS: the part that scrolls is picked on the display under the pointer,
-/// where it's then scrolled and read (see `mac::scroll`); `None` if the picker was cancelled. Turning
-/// another app's wheel needs the Accessibility permission, asked for once, as `grab` asks for
-/// Screen Recording.
+/// A scrolling capture on macOS: the part that scrolls is picked on any display, where it's then
+/// scrolled and read (see `mac::scroll`); `None` if the picker was cancelled. Turning another app's
+/// wheel needs the Accessibility permission, asked for once, as `may_record` asks for Screen
+/// Recording.
 #[cfg(target_os = "macos")]
 fn scrolled() -> Result<Option<RgbaImage>, String> {
     use crate::mac::scroll;
@@ -178,11 +252,11 @@ fn scrolled() -> Result<Option<RgbaImage>, String> {
         }
         return Err(scroll::refused());
     }
-    let Some(screen) = grab(Mode::Scroll)? else { return Ok(None) };
-    let display = SHOT_ON.lock().ok().and_then(|d| *d).ok_or("RSnip lost track of which display it captured")?;
-    let size = (screen.width(), screen.height());
-    let Some(area) = pick(&screen, Purpose::Scroll)?.filter(|a| inside(*a, size)) else { return Ok(None) };
-    scroll::capture(&display, image::math::Rect { x: area.x, y: area.y, width: area.width, height: area.height }).map(Some)
+    may_record()?;
+    let frozen = crate::mac::screen::freeze()?;
+    let Some(picked) = pick_frozen(&frozen, Purpose::Scroll)? else { return Ok(None) };
+    let Some((display, _, area)) = picked_on(&frozen.shots, picked) else { return Ok(None) };
+    scroll::capture(display, image::math::Rect { x: area.x, y: area.y, width: area.width, height: area.height }).map(Some)
 }
 
 /// Set once macOS has been asked to let RSnip turn the mouse wheel in other apps (see `scrolled`).
@@ -217,10 +291,10 @@ fn grab(_mode: Mode) -> Result<Option<RgbaImage>, String> {
     recorder::snapshot(&cast).map(Some)
 }
 
-/// The screen on macOS, through ScreenCaptureKit (see `mac::screen`): every display as one image
-/// for `--full`, otherwise the display under the pointer, which the picker then opens on.
+/// Whether RSnip may record the screen on macOS (through ScreenCaptureKit, see `mac::screen`), or
+/// why not.
 #[cfg(target_os = "macos")]
-fn grab(mode: Mode) -> Result<Option<RgbaImage>, String> {
+fn may_record() -> Result<(), String> {
     use crate::mac::screen;
     if !screen::allowed() {
         // macOS asks the first time it's requested, and never again: after that its Settings pane
@@ -233,34 +307,12 @@ fn grab(mode: Mode) -> Result<Option<RgbaImage>, String> {
         }
         return Err(screen::refused());
     }
-    if mode == Mode::Full {
-        return screen::capture_all().map(Some);
-    }
-    let display = screen::display_under_pointer().ok_or("There's no display to capture: is the screen asleep?")?;
-    let shot = screen::capture(&display)?;
-    if let Ok(mut shot_on) = SHOT_ON.lock() {
-        *shot_on = Some(display);
-    }
-    Ok(Some(shot))
+    Ok(())
 }
 
-/// Set once macOS has been asked to let RSnip record the screen (see `grab`).
+/// Set once macOS has been asked to let RSnip record the screen (see `may_record`).
 #[cfg(target_os = "macos")]
 const ASKED_TO_RECORD: &str = "AskedToRecordScreen";
-
-/// The display the last screenshot was of, for the picker to open on (see `pick`).
-#[cfg(target_os = "macos")]
-static SHOT_ON: std::sync::Mutex<Option<crate::mac::screen::Display>> = std::sync::Mutex::new(None);
-
-/// What the file of the screenshot to pick on is called: on macOS it says which display it's of.
-#[cfg(target_os = "macos")]
-fn frame_file() -> String {
-    let stem = format!("area-{}", std::process::id());
-    match SHOT_ON.lock().ok().and_then(|d| *d) {
-        Some(display) => crate::mac::screen::frame_name(&stem, &display),
-        None => format!("{stem}.png"),
-    }
-}
 
 /// The portal refused a screenshot (or took too long to answer), so it isn't asked again.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -337,11 +389,9 @@ fn load(file: &Path) -> Result<RgbaImage, String> {
 }
 
 /// Shows `screen` to pick an area on; `None` if that was cancelled.
+#[cfg(not(target_os = "macos"))]
 fn pick(screen: &RgbaImage, purpose: Purpose) -> Result<Option<Area>, String> {
-    #[cfg(not(target_os = "macos"))]
     let file = platform::runtime_dir().join(format!("area-{}.png", std::process::id()));
-    #[cfg(target_os = "macos")]
-    let file = platform::runtime_dir().join(frame_file());
     write_png(screen, &file)?;
     let area = pick_area(&file, purpose);
     let _ = std::fs::remove_file(&file);
@@ -520,16 +570,30 @@ mod tests {
         assert!(said.contains(&format!("Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > {pane}.")), "{said}");
     }
 
+    /// Two displays as `mac::screen::freeze` gives them: a Retina laptop under the pointer, and a
+    /// 1080p display to its left, each painted its own colour.
+    #[cfg(target_os = "macos")]
+    fn two_displays() -> Vec<(crate::mac::screen::Display, RgbaImage)> {
+        use crate::mac::screen::{Display, Frame};
+        let laptop = Display { id: 1, frame: Frame { x: 0.0, y: 0.0, width: 1512.0, height: 982.0 }, scale: 2.0, pixels: (3024, 1964) };
+        let left = Display { id: 2, frame: Frame { x: -1920.0, y: -200.0, width: 1920.0, height: 1080.0 }, scale: 1.0, pixels: (1920, 1080) };
+        vec![(laptop, RgbaImage::from_pixel(3024, 1964, image::Rgba([200, 0, 0, 255]))), (left, RgbaImage::from_fn(1920, 1080, |x, y| image::Rgba([0, (x % 256) as u8, (y % 256) as u8, 255])))]
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
-    fn names_the_frame_for_the_display_it_is_of() {
-        let pid = std::process::id();
-        *SHOT_ON.lock().unwrap() = None;
-        assert_eq!(frame_file(), format!("area-{pid}.png"));
-        let display = crate::mac::screen::Display { id: 42, frame: crate::mac::screen::Frame { x: 0.0, y: 0.0, width: 1204.0, height: 753.0 }, scale: 2.0, pixels: (2408, 1506) };
-        *SHOT_ON.lock().unwrap() = Some(display);
-        assert_eq!(frame_file(), format!("area-{pid}-display-42.png"));
-        *SHOT_ON.lock().unwrap() = None;
+    fn cuts_the_capture_from_the_display_it_was_picked_on() {
+        let shots = two_displays();
+        let picked = Picked { frame: 1, area: picking::Area { x: 300, y: 40, width: 100, height: 50 } };
+        let (display, shot, area) = picked_on(&shots, picked).unwrap();
+        assert_eq!(display.id, 2, "the second display");
+        assert_eq!(area, Area { x: 300, y: 40, width: 100, height: 50 });
+        let cut = image::imageops::crop_imm(shot, area.x, area.y, area.width, area.height).to_image();
+        assert_eq!(*cut.get_pixel(0, 0), image::Rgba([0, (300 % 256) as u8, 40, 255]), "from the second's frame: green is x, blue y");
+        let whole = Picked { frame: 0, area: picking::Area { x: 0, y: 0, width: 3024, height: 1964 } };
+        assert_eq!(picked_on(&shots, whole).map(|(d, _, a)| (d.id, a.width)), Some((1, 3024)), "all of the first");
+        assert!(picked_on(&shots, Picked { frame: 2, ..picked }).is_none(), "no third display");
+        assert!(picked_on(&shots, Picked { frame: 1, area: picking::Area { x: 1900, y: 0, width: 100, height: 10 } }).is_none(), "off the second's edge");
     }
 
     #[test]

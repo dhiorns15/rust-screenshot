@@ -1,5 +1,5 @@
-//! Recording on macOS, for the background icon: RSnip's area picker on the display under the
-//! pointer, or macOS's own picker of a display or a window (see `mac::share_picker`), then the
+//! Recording on macOS, for the background icon: RSnip's area picker on every display at once, or
+//! macOS's own picker of a display or a window (see `mac::share_picker`), then the
 //! recorder (see `recorder::sck`), with the camera's bubble on top if Settings has it. The
 //! recording under way can be paused from the icon's menu (see `Pausing`).
 
@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use super::super::camera::{self, Bubble};
 use super::super::pick_area::Purpose;
+use super::super::picking::Picked;
 use super::super::platform;
 use super::super::recorder::{self, Area, Format, PauseSwitch, Recording, Source};
-use super::pick_area;
+use super::super::screenshot::pick_frozen;
 use crate::mac::screen::{self, Display};
 use crate::mac::{audio, share_picker};
 use crate::options;
@@ -82,23 +83,29 @@ pub(super) fn begin(area: bool) -> Result<Option<(Recording, Cast)>, String> {
     record(chosen, format, &platform::screenshots_dir()).map(|recording| Some((recording, ())))
 }
 
-/// The display under the pointer, and the part of it picked in RSnip's area picker on a frame of
-/// it; `None` if that was cancelled.
+/// The display and the part of it picked in RSnip's area picker, shown on frames of every display
+/// at once; `None` if that was cancelled. A window clicked there is that part of its display, with
+/// whatever comes in front of it (recording a window by itself is macOS's picker's).
 fn an_area() -> Result<Option<Chosen>, String> {
-    let display = screen::display_under_pointer().ok_or("There's no display to record: is the screen asleep?")?;
-    let frame = screen::capture(&display)?;
-    let size = (frame.width(), frame.height());
-    // Named for its display, so the picker opens on it.
-    let file = platform::runtime_dir().join(screen::frame_name(&format!("area-{}", std::process::id()), &display));
-    frame.save(&file).map_err(|e| e.to_string())?;
-    let picked = pick_area(&file, Purpose::Record);
-    let _ = std::fs::remove_file(&file);
-    let area = match picked {
-        Some(a) if (a.width, a.height) == size => None,
-        Some(a) => Some(a),
-        None => return Ok(None),
-    };
+    let frozen = screen::freeze()?;
+    let Some(picked) = pick_frozen(&frozen, Purpose::Record)? else { return Ok(None) };
+    let displays: Vec<Display> = frozen.shots.iter().map(|(display, _)| *display).collect();
+    let Some((display, area)) = recorded_part(&displays, picked) else { return Ok(None) };
     Ok(Some(Chosen { source: Source::display(&display)?, area, display: Some(display) }))
+}
+
+/// The display among `displays` that `picked` was picked on, and the part of it (`None` for all of
+/// it); `None` if it isn't one of them, or the area isn't on it.
+fn recorded_part(displays: &[Display], picked: Picked) -> Option<(Display, Option<Area>)> {
+    let display = *displays.get(picked.frame)?;
+    let a = picked.area;
+    let (width, height) = display.pixels;
+    let fits = a.width > 0 && a.height > 0 && a.x.checked_add(a.width).is_some_and(|r| r <= width) && a.y.checked_add(a.height).is_some_and(|b| b <= height);
+    if !fits {
+        return None;
+    }
+    let area = Area { x: a.x, y: a.y, width: a.width, height: a.height };
+    Some((display, ((a.width, a.height) != display.pixels).then_some(area)))
 }
 
 /// What was picked in macOS's picker: a display or a window; `None` if it was cancelled.
@@ -175,6 +182,23 @@ mod tests {
         assert_eq!(bounds(&left_of_main(), None), [-3024, -400, 0, 1564], "in pixels at its scale");
         let area = Area { x: 100, y: 50, width: 400, height: 300 };
         assert_eq!(bounds(&left_of_main(), Some(area)), [-2924, -350, -2524, -50], "an area of it, from its top left");
+    }
+
+    #[test]
+    fn records_on_the_display_the_area_was_picked_on() {
+        let main = Display { id: 1, frame: Frame { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 }, scale: 1.0, pixels: (1440, 900) };
+        let displays = [main, left_of_main()];
+        let area = super::super::super::picking::Area { x: 100, y: 50, width: 400, height: 300 };
+        let (display, part) = recorded_part(&displays, Picked { frame: 1, area }).unwrap();
+        assert_eq!((display, part), (left_of_main(), Some(Area { x: 100, y: 50, width: 400, height: 300 })), "the second display's area");
+        assert_eq!(bounds(&display, part), [-2924, -350, -2524, -50], "the camera by that display's area");
+        let whole = super::super::super::picking::Area { x: 0, y: 0, width: 3024, height: 1964 };
+        assert_eq!(recorded_part(&displays, Picked { frame: 1, area: whole }), Some((left_of_main(), None)), "all of it");
+        assert_eq!(bounds(&left_of_main(), None), [-3024, -400, 0, 1564]);
+        assert_eq!(recorded_part(&displays, Picked { frame: 0, area }), Some((main, Some(Area { x: 100, y: 50, width: 400, height: 300 }))), "the main one");
+        assert_eq!(recorded_part(&displays, Picked { frame: 2, area }), None, "no third display");
+        let off = super::super::super::picking::Area { x: 1400, y: 0, width: 100, height: 10 };
+        assert_eq!(recorded_part(&displays, Picked { frame: 0, area: off }), None, "off the edge of the main one");
     }
 
     #[test]

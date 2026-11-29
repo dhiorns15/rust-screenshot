@@ -340,11 +340,6 @@ impl Source {
     }
 }
 
-/// All of `display`, at its own pixel size.
-pub fn capture(display: &Display) -> Result<RgbaImage, String> {
-    Source::new(display)?.capture()
-}
-
 /// The part `area` (in `display`'s pixels) of `display`. Each call looks the display up again; keep
 /// a `Source` to take many.
 #[cfg_attr(not(test), allow(dead_code))] // The scrolling capture keeps a `Source` instead.

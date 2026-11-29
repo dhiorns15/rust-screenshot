@@ -507,6 +507,7 @@ struct Picker {
 
 impl Picker {
     /// Linux's picker, on one frame; `picked` is set to the area once it's picked.
+    #[cfg(test)]
     fn new(ctx: &egui::Context, image: &image::RgbaImage, purpose: Purpose, picked: Arc<Mutex<Option<Area>>>) -> Picker {
         let report = Box::new(move |answer: Option<Picked>| {
             if let Ok(mut picked) = picked.lock() {
@@ -736,8 +737,11 @@ mod tests {
         }
     }
 
+    /// What a picker answered once it's done: what was picked, or `None` inside if it was cancelled.
+    type Answer = Arc<Mutex<Option<Option<Picked>>>>;
+
     /// A 1920 × 1080 frame and the windows on it, in a window half its size: a point is two pixels.
-    fn overlay(windows: Vec<picking::Area>, magnifier: bool) -> (Harness<'static, Picker>, Arc<Mutex<Option<Option<Picked>>>>) {
+    fn overlay(windows: Vec<picking::Area>, magnifier: bool) -> (Harness<'static, Picker>, Answer) {
         let picked = Arc::new(Mutex::new(None));
         let result = picked.clone();
         let image = image::RgbaImage::from_fn(1920, 1080, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 160, 255]));
@@ -945,7 +949,12 @@ mod tests {
         let second = Pane::new(1, image::RgbaImage::new(1280, 720), vec![area(100, 100, 300, 200)]);
         let harness = |pane: Pane, size: Vec2| {
             let shared = shared.clone();
-            Harness::builder().with_size(size).build_ui_state(move |ui, pane: &mut Pane| pane.show(ui, &mut shared.borrow_mut(), 0.0), pane)
+            // Over the whole window, as eframe's own `ui` is (a harness's has a panel's margin).
+            let show = move |ui: &mut egui::Ui, pane: &mut Pane| {
+                let whole = ui.ctx().content_rect();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(whole), |ui| pane.show(ui, &mut shared.borrow_mut(), 0.0));
+            };
+            Harness::builder().with_size(size).build_ui_state(show, pane)
         };
         (harness(laptop, Vec2::new(960.0, 540.0)), harness(second, Vec2::new(1280.0, 720.0)), shared)
     }
