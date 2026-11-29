@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::{autoreleasepool, Retained};
@@ -70,6 +71,10 @@ const RUNNING: u8 = 1;
 const NO_WINDOW_SERVER: u8 = 2;
 const STOPPED: u8 = 3;
 
+/// How long the main thread has to notice that the work beside it is done, before RSnip leaves
+/// anyway (see `leave_if_stuck`).
+const LEAVE: Duration = Duration::from_secs(3);
+
 /// Runs `work` on a thread of its own while this thread, the main one, handles AppKit's events for
 /// the icon, as an accessory app (no Dock icon or menu bar of its own), and returns once `work`
 /// has. False, without running `work`, off the main thread or where there's no window server
@@ -90,6 +95,10 @@ pub fn beside_app(work: impl FnOnce() + Send + 'static) -> bool {
     // RSnip's shortcuts are registered on this thread through `on_main` (see `hotkeys`), and their
     // presses come in among the events below. P10: the system's picker of what to record
     // (`SCContentSharingPicker`) is shown from the background thread through `on_main`.
+    let work = move || {
+        work();
+        leave_if_stuck();
+    };
     let worker = std::thread::Builder::new().name("background".into()).spawn(work).expect("a thread for RSnip in the background");
     // Events as they come, and what's put on the main queue; every quarter of a second it looks
     // whether `work` is done.
@@ -109,6 +118,19 @@ pub fn beside_app(work: impl FnOnce() + Send + 'static) -> bool {
         std::panic::resume_unwind(panic);
     }
     true
+}
+
+/// Ends RSnip if the main thread is still inside AppKit `LEAVE` after the work beside it was done.
+/// AppKit can keep the thread in one event for as long as it likes: following a mouse button
+/// pressed on the icon and never let go, it once kept it for hours, so RSnip told to quit stayed,
+/// with a dead icon in the menu bar that held RSnip's place there. Leaving takes the icon with it.
+fn leave_if_stuck() {
+    std::thread::spawn(|| {
+        std::thread::sleep(LEAVE);
+        if APP.load(Ordering::Relaxed) == RUNNING {
+            std::process::exit(0);
+        }
+    });
 }
 
 /// There's a window server for this process to show windows and the icon through: it runs in a
