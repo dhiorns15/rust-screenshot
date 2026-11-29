@@ -123,6 +123,13 @@ pub fn ns_window(handle: &impl HasWindowHandle) -> Option<Retained<NSWindow>> {
     view.window()
 }
 
+/// This app's window titled `title`, for a window eframe doesn't hand over (another viewport's);
+/// `None` off the main thread or if there's none.
+pub fn window_titled(title: &str) -> Option<Retained<NSWindow>> {
+    let mtm = MainThreadMarker::new()?;
+    objc2_app_kit::NSApplication::sharedApplication(mtm).windows().iter().find(|w| w.title().to_string() == title)
+}
+
 /// `viewport` made a borderless window over all of `display`, as near as eframe can say it before
 /// `cover` puts it exactly there.
 pub fn covering(viewport: eframe::egui::ViewportBuilder, display: &Display) -> eframe::egui::ViewportBuilder {

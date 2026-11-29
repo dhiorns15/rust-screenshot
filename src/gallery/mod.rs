@@ -14,6 +14,7 @@ mod describer;
 mod desktop_tests;
 #[cfg(not(windows))]
 mod pick_area;
+pub(crate) mod picking;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod file_clipboard;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -70,11 +71,16 @@ pub use platform::support_dir;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::Role;
 
-/// `rsnip --pick-area <frame> [purpose]`: prints the area picked on the frame (see `pick_area`).
+/// `rsnip --pick-area <frame> [purpose] …` (`args` are what follows it): prints the area picked
+/// on the frame, or on one of several (see `pick_area::Request`).
 #[cfg(not(windows))]
-pub fn pick_area(frame: &Path, purpose: Option<&str>) {
-    if let Some(a) = pick_area::run(frame, pick_area::Purpose::parse(purpose)) {
-        println!("{} {} {} {}", a.x, a.y, a.width, a.height);
+pub fn pick_area(args: &[String]) {
+    let Some(request) = pick_area::Request::parse(args) else {
+        eprintln!("Usage: rsnip --pick-area <frame.png> [capture|text|scroll|record] [--frame <frame.png>]… [--windows <file>] [--magnifier]");
+        return;
+    };
+    if let Some(picked) = pick_area::run(&request) {
+        println!("{}", picked.answer(request.frames.len()));
     }
 }
 

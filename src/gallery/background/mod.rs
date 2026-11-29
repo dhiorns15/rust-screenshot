@@ -9,12 +9,15 @@
 
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "macos"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "macos"))]
 use super::pick_area::Purpose;
 use super::platform;
 use super::recorder::{self, Recording};
@@ -289,11 +292,20 @@ fn start_recording(area: bool) -> Option<Active> {
 }
 
 /// Runs `rsnip --pick-area` on a frame of the screen.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn pick_area(frame: &Path, purpose: Purpose) -> Option<recorder::Area> {
     let out = std::process::Command::new(platform::program()).arg("--pick-area").arg(frame).arg(purpose.name()).output().ok()?;
     let numbers: Vec<u32> = String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|n| n.parse().ok()).collect();
     let [x, y, width, height] = numbers[..] else { return None };
     Some(recorder::Area { x, y, width, height })
+}
+
+/// Runs `rsnip --pick-area` as `request` says: on macOS, every display's frame at once (see
+/// `screenshot::pick_frozen`).
+#[cfg(target_os = "macos")]
+pub(super) fn pick(request: &super::pick_area::Request) -> Option<super::picking::Picked> {
+    let out = std::process::Command::new(platform::program()).arg("--pick-area").args(request.arguments()).output().ok()?;
+    super::picking::Picked::parse(&String::from_utf8_lossy(&out.stdout), request.frames.len())
 }
 
 /// Stops a recording, says where it went, and brings the library back.
