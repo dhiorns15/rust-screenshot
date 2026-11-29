@@ -559,8 +559,7 @@ impl App {
         } else {
             &["Open in default app", "Show in folder", "Pin to screen", "Copy as files", "Delete"]
         };
-        let windows_only = ["Pin to screen"];
-        for &label in labels.iter().filter(|l| platform::EXTRAS || !windows_only.contains(l)) {
+        for &label in labels.iter().filter(|l| platform::PIN || **l != "Pin to screen") {
             let text = if many && label != "Pin to screen" { format!("{label} ({})", self.selected.len()) } else { label.to_string() };
             if ui.button(text).clicked() {
                 action = Some(Action::Menu(path.clone(), label));
@@ -738,7 +737,12 @@ mod tests {
     #[test]
     fn files_can_be_dragged_out_on_windows_and_macos() {
         assert_eq!(platform::DRAG_OUT, cfg!(any(windows, target_os = "macos")));
-        assert_eq!(platform::EXTRAS, cfg!(windows), "pinning and the rest are still Windows' own");
+        assert_eq!(platform::EXTRAS, cfg!(windows), "the rest are still Windows' own");
+    }
+
+    #[test]
+    fn pictures_can_be_pinned_on_windows_and_macos() {
+        assert_eq!(platform::PIN, cfg!(any(windows, target_os = "macos")));
     }
 
     #[test]

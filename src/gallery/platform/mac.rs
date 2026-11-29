@@ -457,6 +457,22 @@ pub fn drag_files(paths: &[PathBuf]) -> Result<(), String> {
     crate::mac::drag::drag_files(paths)
 }
 
+/// Pictures can be pinned to the screen (see `gallery::pin`).
+pub const PIN: bool = true;
+
+/// Pins `img` (the editor's picture, as edited, which is in no file): it's written to a file in
+/// the runtime folder, which the pin deletes once it has read it.
+pub fn pin(img: &image::RgbaImage) -> Result<(), String> {
+    let path = super::super::pin::write_temporary(img, &runtime_dir())?;
+    super::unix::spawn_self(&["--pin", &path.to_string_lossy(), super::super::pin::TEMPORARY]);
+    Ok(())
+}
+
+/// Pins the picture in `path` (the library's), which stays where it is.
+pub fn pin_file(path: &Path) {
+    super::unix::spawn_self(&["--pin", &path.to_string_lossy()]);
+}
+
 /// Opens `path` in the app macOS opens it with (a folder in Finder).
 pub fn open(path: &Path) {
     reap(Command::new("/usr/bin/open").arg(path).spawn());

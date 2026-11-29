@@ -1,7 +1,7 @@
 //! How each of RSnip's windows behaves as a macOS app: the activation policy for its role (only
-//! the library and Settings have a Dock icon; the picker, the capture panel and the camera's bubble
-//! are accessory windows, without one or a menu bar of their own), and window helpers reached
-//! through eframe's AppKit handle (level, collection behaviour, frame), as eframe's own
+//! the library and Settings have a Dock icon; the picker, the capture panel, the camera's bubble
+//! and pins are accessory windows, without one or a menu bar of their own), and window helpers
+//! reached through eframe's AppKit handle (level, collection behaviour, frame), as eframe's own
 //! `native/macos.rs` does.
 //!
 //! winit has its own objc2 (0.5), so the `NSWindow` is reached through the raw `NSView` pointer in
@@ -24,6 +24,9 @@ pub fn launch_options(role: Role, options: &mut eframe::NativeOptions) {
         // Over everything, for a moment (the picker), or above other windows by the menu bar's
         // icon (the capture panel): no Dock icon or menu bar, but they take the keyboard.
         Role::Picker | Role::CapturePanel => accessory(options, true),
+        // A picture kept above other windows, which takes the keyboard (Esc, ⌘C) as it opens, as
+        // Windows' does.
+        Role::Pin => accessory(options, true),
         // On top of what's being recorded, which keeps the keyboard.
         Role::CameraBubble => accessory(options, false),
         // Regular apps with a Dock icon, as before.
@@ -48,6 +51,12 @@ fn accessory(options: &mut eframe::NativeOptions, activate: bool) {
 /// floating level, for `with_always_on_top`.
 pub fn float(window: &NSWindow) {
     window.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary | NSWindowCollectionBehavior::IgnoresCycle);
+}
+
+/// Makes all of `window` (a pin's) `opacity` opaque, from 0 to 1, so what's behind it shows
+/// through.
+pub fn set_opacity(window: &NSWindow, opacity: f32) {
+    window.setAlphaValue(opacity.into());
 }
 
 /// A display as the capture panel is placed on it: its frame and the part of it apps' windows go

@@ -39,6 +39,9 @@ pub enum Role {
     #[cfg_attr(windows, allow(dead_code))]
     Picker,
     CameraBubble,
+    /// A picture pinned to the screen (`rsnip --pin`), which is Windows' own window there.
+    #[cfg(target_os = "macos")]
+    Pin,
 }
 
 /// What this system adds to `options` before eframe opens a window for `role`: nothing on Windows

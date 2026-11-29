@@ -3,7 +3,8 @@
 //! On Windows it's the full app (see `win_main.rs`). On Linux and macOS it has the screenshot
 //! library and editor, `rsnip [file]`, and takes screenshots and recordings from the background
 //! icon (see `gallery::background`), with scrolling captures on macOS and X11 and the camera's
-//! bubble (`rsnip --camera`), but not pins. What macOS does its own way is in `mac`.
+//! bubble (`rsnip --camera`), and pins on macOS (`rsnip --pin`). What macOS does its own way is in
+//! `mac`.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -41,6 +42,10 @@ enum Action {
     PickArea(String, Option<String>),
     /// The camera's bubble, with what follows `--camera` (see `gallery::camera`).
     Camera(Vec<String>),
+    /// A picture pinned to the screen, and whether the file is the pin's to delete once it has
+    /// read it (see `gallery::pin`). Windows' is its own; Linux has none.
+    #[cfg(target_os = "macos")]
+    Pin(std::path::PathBuf, bool),
     SystemInfo,
     CheckRecording,
     TrayQuit,
@@ -75,6 +80,10 @@ fn action(args: &[String]) -> Action {
     }
     if has("--camera") {
         return Action::Camera(args.iter().skip_while(|a| *a != "--camera").skip(1).cloned().collect());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(file) = after("--pin", 1).filter(|file| !file.starts_with("--")) {
+        return Action::Pin(file.into(), has(gallery::PIN_TEMPORARY));
     }
     for (flag, action) in [("--system-info", Action::SystemInfo), ("--check-recording", Action::CheckRecording), ("--tray-quit", Action::TrayQuit)] {
         if has(flag) {
@@ -117,6 +126,8 @@ fn main() {
         Action::RecordScreen => gallery::record(false),
         Action::PickArea(frame, purpose) => gallery::pick_area(std::path::Path::new(&frame), purpose.as_deref()),
         Action::Camera(args) => gallery::run_camera(&args),
+        #[cfg(target_os = "macos")]
+        Action::Pin(file, temporary) => gallery::run_pin(&file, temporary),
         Action::SystemInfo => gallery::print_system_info(),
         Action::CheckRecording => gallery::check_recording(),
         Action::TrayQuit => gallery::quit_background(),
@@ -154,6 +165,23 @@ mod tests {
         assert_eq!(action("--gallery"), Action::Library(None));
         assert_eq!(action("--gallery /home/a/RSnip/shot.png"), Action::Library(Some(PathBuf::from("/home/a/RSnip/shot.png"))));
         assert_eq!(action("--pin"), Action::Library(None), "unknown flags are ignored");
+    }
+
+    #[test]
+    fn pins_a_picture_on_macos_and_not_on_linux() {
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(action("--pin /tmp/shot.png"), Action::Pin("/tmp/shot.png".into(), false));
+            assert_eq!(action("--pin /tmp/pin-1-2.png --temporary"), Action::Pin("/tmp/pin-1-2.png".into(), true), "the pin's own, to delete");
+            assert_eq!(action("--temporary --pin /tmp/pin-1-2.png"), Action::Pin("/tmp/pin-1-2.png".into(), true), "in any order");
+            assert_eq!(action("--pin --temporary"), Action::Library(None), "no file");
+        }
+        // Linux has no pin: the flags are ignored, as before.
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(action("--pin /tmp/shot.png"), Action::Library(Some("/tmp/shot.png".into())));
+            assert_eq!(action("--pin /tmp/shot.png --temporary"), Action::Library(Some("/tmp/shot.png".into())));
+        }
     }
 
     #[test]

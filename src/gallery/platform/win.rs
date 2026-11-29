@@ -23,11 +23,15 @@ use crate::capture::Image;
 use crate::gallery::doc::flatten;
 use crate::util::{wide, wide_os};
 
-/// Pinning, OCR and copying as files are available.
+/// OCR and copying as files are available. (Pinning and dragging files out have switches of their
+/// own, `PIN` and `DRAG_OUT`.)
 pub const EXTRAS: bool = true;
 
 /// Files can be dragged out of the library (see `dragout`).
 pub const DRAG_OUT: bool = true;
+
+/// Pictures can be pinned to the screen (see `crate::pin`).
+pub const PIN: bool = true;
 
 /// True if this is the only library window; otherwise brings the existing one to the front.
 /// True if this is the only window of its kind (`name`, e.g. "Gallery"); otherwise brings the
