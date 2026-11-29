@@ -37,8 +37,9 @@ enum Action {
     Tray,
     Record,
     RecordScreen,
-    /// A frame of the screen, and what the area is for (see `gallery::pick_area`).
-    PickArea(String, Option<String>),
+    /// What follows `--pick-area`: a frame of the screen, what the area is for, and on macOS the
+    /// other displays' frames and the windows on them (see `gallery::pick_area`).
+    PickArea(Vec<String>),
     /// The camera's bubble, with what follows `--camera` (see `gallery::camera`).
     Camera(Vec<String>),
     SystemInfo,
@@ -70,8 +71,8 @@ fn action(args: &[String]) -> Action {
             return action;
         }
     }
-    if let Some(frame) = after("--pick-area", 1) {
-        return Action::PickArea(frame, after("--pick-area", 2));
+    if after("--pick-area", 1).is_some() {
+        return Action::PickArea(args.iter().skip_while(|a| *a != "--pick-area").skip(1).cloned().collect());
     }
     if has("--camera") {
         return Action::Camera(args.iter().skip_while(|a| *a != "--camera").skip(1).cloned().collect());
@@ -115,7 +116,7 @@ fn main() {
         Action::Tray => gallery::run_background(None),
         Action::Record => gallery::record(true),
         Action::RecordScreen => gallery::record(false),
-        Action::PickArea(frame, purpose) => gallery::pick_area(std::path::Path::new(&frame), purpose.as_deref()),
+        Action::PickArea(args) => gallery::pick_area(&args),
         Action::Camera(args) => gallery::run_camera(&args),
         Action::SystemInfo => gallery::print_system_info(),
         Action::CheckRecording => gallery::check_recording(),
@@ -190,8 +191,10 @@ mod tests {
         assert_eq!(action("--tray"), Action::Tray);
         assert_eq!(action("--record"), Action::Record);
         assert_eq!(action("--record-screen"), Action::RecordScreen);
-        assert_eq!(action("--pick-area /tmp/frame.png"), Action::PickArea("/tmp/frame.png".into(), None));
-        assert_eq!(action("--pick-area /tmp/frame.png capture"), Action::PickArea("/tmp/frame.png".into(), Some("capture".into())));
+        let pick = |args: &[&str]| Action::PickArea(args.iter().map(|a| a.to_string()).collect());
+        assert_eq!(action("--pick-area /tmp/frame.png"), pick(&["/tmp/frame.png"]));
+        assert_eq!(action("--pick-area /tmp/frame.png capture"), pick(&["/tmp/frame.png", "capture"]));
+        assert_eq!(action("--pick-area /tmp/a.png capture --frame /tmp/b.png --windows /tmp/w.txt"), pick(&["/tmp/a.png", "capture", "--frame", "/tmp/b.png", "--windows", "/tmp/w.txt"]), "every display's frame");
         assert_eq!(action("--pick-area"), Action::Library(None), "no frame");
         assert_eq!(action("--system-info"), Action::SystemInfo);
         assert_eq!(action("--check-recording"), Action::CheckRecording);

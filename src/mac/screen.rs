@@ -1,6 +1,7 @@
 //! The displays (id, frame in points, scale), the Screen Recording permission
 //! (`CGPreflightScreenCaptureAccess`, `CGRequestScreenCaptureAccess`) and ScreenCaptureKit's
-//! screenshots of a display or a part of one, as RGBA, without the pointer.
+//! screenshots of a display or a part of one, as RGBA, without the pointer; and every display
+//! frozen at once for the area picker, with the windows that were on them (see `freeze`).
 //!
 //! ScreenCaptureKit answers on its own dispatch queues, so this works from a process with no AppKit
 //! run loop (the one-shot `rsnip --full`): each call waits for its answer, for `WAIT` at most.
@@ -12,13 +13,16 @@ use std::time::Duration;
 use block2::RcBlock;
 use image::RgbaImage;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::AnyThread as _;
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGBitmapInfo, CGDataProvider, CGDirectDisplayID, CGDisplayMode, CGEvent, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGImageComponentInfo};
-use objc2_foundation::{NSArray, NSError, NSProcessInfo};
+use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGBitmapInfo, CGDataProvider, CGDirectDisplayID, CGDisplayMode, CGEvent, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGImageComponentInfo, CGWindowListOption};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSProcessInfo, NSString};
 use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration};
 
 use image::math::Rect as Area;
+
+use crate::gallery::picking::{Place, Seen};
 
 /// How long ScreenCaptureKit is waited for, for the displays and for each screenshot.
 const WAIT: Duration = Duration::from_secs(10);
@@ -68,7 +72,7 @@ pub struct Frame {
 impl Frame {
     /// Whether `point` is in it (its left and top edges are, its right and bottom ones the next
     /// display's).
-    fn contains(&self, (x, y): (f64, f64)) -> bool {
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
 }
@@ -90,6 +94,12 @@ impl Display {
     /// Its size in pixels at `scale` pixels to a point.
     fn pixels_at(&self, scale: f64) -> (u32, u32) {
         ((self.frame.width * scale).round() as u32, (self.frame.height * scale).round() as u32)
+    }
+
+    /// Where it is, as the picker's windows are placed on it (see `picking::on_display`).
+    pub fn place(&self) -> Place {
+        let f = self.frame;
+        Place { x: f.x, y: f.y, width: f.width, height: f.height, scale: self.scale, pixels: self.pixels }
     }
 
     /// `area` (in this display's pixels) in points from its top left corner, which is how
@@ -135,9 +145,14 @@ fn display(id: CGDirectDisplayID) -> Option<Display> {
 /// no display at all.
 pub fn display_under_pointer() -> Option<Display> {
     let all = displays();
+    containing(&all, pointer()).or(all.first()).copied()
+}
+
+/// Where the mouse pointer is, in points from the top left of the main display.
+fn pointer() -> (f64, f64) {
     let event = CGEvent::new(None);
     let at = CGEvent::location(event.as_deref());
-    containing(&all, (at.x, at.y)).or(all.first()).copied()
+    (at.x, at.y)
 }
 
 /// The display in `displays` that `point` is on.
@@ -159,8 +174,13 @@ pub fn frame_name(stem: &str, display: &Display) -> String {
 /// The display the screenshot in `file` came from, as its name says (see `frame_name`), or else
 /// the one under the pointer.
 pub fn display_of_frame(file: &std::path::Path) -> Option<Display> {
-    let all = displays();
-    named_id(file).and_then(|id| all.iter().find(|d| d.id == id).copied()).or_else(display_under_pointer)
+    display_named_in(file).or_else(display_under_pointer)
+}
+
+/// The display the screenshot in `file` came from, as its name says (see `frame_name`).
+pub fn display_named_in(file: &std::path::Path) -> Option<Display> {
+    let id = named_id(file)?;
+    displays().into_iter().find(|d| d.id == id)
 }
 
 /// The display id in a file's name made by `frame_name`.
@@ -332,6 +352,78 @@ pub fn capture_rect(display: &Display, area: Area) -> Result<RgbaImage, String> 
     Source::new(display)?.capture_rect(area)
 }
 
+/// Every display, frozen for the area picker to show them all at once: a screenshot of each, the
+/// one under the pointer first (its window gets the keyboard), and the windows on them as the
+/// window server listed them just before.
+pub struct Frozen {
+    pub shots: Vec<(Display, RgbaImage)>,
+    pub windows: Vec<Seen>,
+}
+
+/// Takes a screenshot of every display (see `Frozen`).
+pub fn freeze() -> Result<Frozen, String> {
+    let all = displays();
+    if all.is_empty() {
+        return Err("There's no display to capture: is the screen asleep?".into());
+    }
+    let windows = windows();
+    let content = shareable()?;
+    let mut shots = Vec::with_capacity(all.len());
+    for display in pointer_first(all, pointer()) {
+        let shot = Source::in_content(&content, &display)?.capture()?;
+        shots.push((display, shot));
+    }
+    Ok(Frozen { shots, windows })
+}
+
+/// `displays` with the one `point` is on first, the rest in the order they were.
+fn pointer_first(mut displays: Vec<Display>, point: (f64, f64)) -> Vec<Display> {
+    displays.sort_by_key(|d| !d.frame.contains(point));
+    displays
+}
+
+/// The windows on the screen now, front to back, as the window server lists them: where they are,
+/// their layer, how opaque, and whether they're RSnip's. Their names aren't read, which would need
+/// the Screen Recording permission.
+pub fn windows() -> Vec<Seen> {
+    let Some(list) = objc2_core_graphics::CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements, objc2_core_graphics::kCGNullWindowID) else {
+        return Vec::new();
+    };
+    // SAFETY: a CFArray of CFDictionaries is the same object as an NSArray of NSDictionaries, and
+    // it lives as long as `list`.
+    let list = unsafe { &*(CFRetained::as_ptr(&list).as_ptr() as *const NSArray<NSDictionary<NSString, AnyObject>>) };
+    let rsnip = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    list.iter().filter_map(|window| seen(&window, rsnip.as_deref())).collect()
+}
+
+/// One of the windows `CGWindowListCopyWindowInfo` lists; `None` if it lacks what's needed. It's
+/// RSnip's if its process runs `rsnip` (this executable).
+fn seen(window: &NSDictionary<NSString, AnyObject>, rsnip: Option<&std::path::Path>) -> Option<Seen> {
+    // SAFETY: CFStrings are toll-free bridged to NSStrings.
+    let key = |key: &CFString| unsafe { &*(key as *const CFString as *const NSString) };
+    let number = |name: &CFString| window.objectForKey(key(name))?.downcast::<NSNumber>().ok();
+    // SAFETY: the window server's constant keys.
+    let (layer, alpha, owner, bounds) = unsafe { (number(objc2_core_graphics::kCGWindowLayer)?, number(objc2_core_graphics::kCGWindowAlpha), number(objc2_core_graphics::kCGWindowOwnerPID), window.objectForKey(key(objc2_core_graphics::kCGWindowBounds))?) };
+    let mut rect = CGRect::default();
+    // SAFETY: the bounds are a CFDictionary (an NSDictionary bridged), made into a rectangle here.
+    let read = unsafe { objc2_core_graphics::CGRectMakeWithDictionaryRepresentation(Some(&*(Retained::as_ptr(&bounds) as *const CFDictionary)), &mut rect) };
+    if !read {
+        return None;
+    }
+    let ours = owner.is_some_and(|pid| rsnip.is_some() && executable_of(pid.as_i32()).as_deref() == rsnip);
+    Some(Seen { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height, layer: layer.as_i64(), alpha: alpha.map_or(1.0, |a| a.as_f64()), ours })
+}
+
+/// The program process `pid` runs, if it can be told.
+fn executable_of(pid: i32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is as long as it's said to be.
+    let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    let length = usize::try_from(length).ok().filter(|&l| l > 0)?;
+    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path[..length])))
+}
+
 /// All the displays, as one image laid out as they're arranged, at the largest scale among them.
 pub fn capture_all() -> Result<RgbaImage, String> {
     let displays = displays();
@@ -460,6 +552,37 @@ mod tests {
         assert_eq!(containing(&all, (0.0, 0.0)).map(|d| d.id), Some(1), "the left and top edges are its own");
         assert_eq!(containing(&all, (1512.0, 10.0)).map(|d| d.id), None, "the right edge is past it");
         assert_eq!(containing(&all, (-100.0, -300.0)).map(|d| d.id), None, "above the one on the left");
+    }
+
+    #[test]
+    fn puts_the_display_under_the_pointer_first() {
+        let laptop = display(1, 0.0, 0.0, 1512.0, 982.0, 2.0);
+        let left = display(2, -1920.0, -200.0, 1920.0, 1080.0, 1.0);
+        let above = display(3, 0.0, -1080.0, 1920.0, 1080.0, 1.0);
+        let ids = |point| pointer_first(vec![laptop, left, above], point).iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!(ids((10.0, 10.0)), [1, 2, 3], "as they were");
+        assert_eq!(ids((-5.0, 500.0)), [2, 1, 3]);
+        assert_eq!(ids((100.0, -10.0)), [3, 1, 2]);
+        assert_eq!(ids((9999.0, 0.0)), [1, 2, 3], "on none of them");
+        assert_eq!(left.place(), Place { x: -1920.0, y: -200.0, width: 1920.0, height: 1080.0, scale: 1.0, pixels: (1920, 1080) });
+    }
+
+    #[test]
+    fn knows_its_own_program() {
+        let this = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(executable_of(std::process::id() as i32), Some(this));
+        assert_eq!(executable_of(-1), None);
+    }
+
+    /// Needs a window server (a Mac someone's signed in to), not the Screen Recording permission.
+    #[test]
+    #[ignore = "lists the real windows"]
+    fn lists_the_windows_on_the_screen() {
+        let windows = windows();
+        for w in &windows {
+            eprintln!("{w:?} {}", if w.clickable() { "clickable" } else { "" });
+        }
+        assert!(windows.iter().any(|w| w.layer >= 20), "the menu bar, at least");
     }
 
     #[test]
