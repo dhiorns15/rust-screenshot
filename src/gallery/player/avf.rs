@@ -982,32 +982,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A cut of a recording with sound, as AVFoundation plays it: the picture and the sound in
-    /// step, each half second's beep with its frame (see `write_beeping`). It fails today, which
-    /// is why QuickTime movies aren't trimmed (`Kind::can_trim`): the cut leaves out the AAC
-    /// sound's roll group (`sgpd` and `sbgp`), and without it AVFoundation plays the sound 2112
-    /// samples (44 ms) early. AVFoundation's MP4s, RSnip's recordings on macOS, are cut the same
-    /// way; keeping the group (`sgpd` as it is, `sbgp` for the samples kept) puts both in step.
+    /// When each half second's beep is heard in `path`, against when its frame is shown (see
+    /// `write_beeping`), as AVFoundation plays it: (picture, sound) for each beep frame after the
+    /// first (a cut's first beep may be lost, its sound having nothing before it), the sound
+    /// `None` if none is heard within a frame of it.
+    fn in_step(path: &Path) -> Vec<(Duration, Option<Duration>)> {
+        let (frames, failed) = decoded(path, Duration::ZERO, MAX_SIZE);
+        assert_eq!(failed, None, "{}", path.display());
+        let sounds = beeps(path);
+        let pictures = frames.iter().filter(|f| which(&f.image).is_multiple_of(15) && !f.at.is_zero()).map(|f| f.at);
+        pictures.map(|picture| (picture, sounds.iter().copied().find(|s| s.abs_diff(picture) < ms(34)))).collect()
+    }
+
+    /// A trimmed recording, as AVFoundation plays it back: from the keyframe before where it was
+    /// asked to start, the frames it keeps each at its time, and its sound in step, each beep
+    /// heard within 2 ms of its frame. For an AVFoundation MP4 (what RSnip records on macOS), and
+    /// for QuickTime movies (macOS's own) in H.264 and HEVC; one without sound keeps its picture
+    /// the same. The trim keeps the sound's AAC roll group (see `mp4::Roll`): without it the
+    /// sound was 2112 samples (44 ms) early. 2 ms because a beep is found where the sound first
+    /// passes a tenth of full scale, about 4 samples into the tone, and AAC smears that by well
+    /// under a millisecond (uncut, they're heard 0.06 ms after their frame): far less than a
+    /// frame (33 ms) or the 44 ms it was out by.
     #[test]
-    #[ignore = "fails: AVFoundation plays a cut's sound 44 ms early (see above)"]
     fn a_cut_keeps_the_sound_in_step() {
         let dir = dir("cut-in-step");
-        for name in ["Recording.mp4", "Screen Recording.mov"] {
+        let hevc = crate::mac::encode::hevc_available();
+        for (name, hevc) in [("Recording.mp4", false), ("Screen Recording.mov", false), ("Screen Recording HEVC.mov", true)].into_iter().filter(|&(_, h)| hevc || !h) {
             let (path, cut) = (dir.join(name), dir.join(format!("Cut {name}")));
-            write_beeping(&path, (320, 240), 30, 3, false, still).unwrap();
-            let (from, to) = Movie::open(&path).unwrap().cut(&path, &cut, ms(1200), ms(2300)).unwrap();
-            assert!(from.abs_diff(Duration::from_secs(1)) < ms(1) && to.abs_diff(ms(2300)) < ms(1), "from the keyframe at 1 s: {from:?} to {to:?}");
-            let (frames, failed) = decoded(&cut, Duration::ZERO, MAX_SIZE);
-            assert_eq!(failed, None);
-            assert_eq!(frames.iter().map(|f| which(&f.image)).collect::<Vec<_>>(), (30..69).filter(|&i| !still(i)).collect::<Vec<_>>(), "{name}");
-            // The beep at its start may be lost: the cut's first sound has nothing before it.
-            let pictures: Vec<Duration> = frames.iter().filter(|f| which(&f.image).is_multiple_of(15) && !f.at.is_zero()).map(|f| f.at).collect();
-            let sounds = beeps(&cut);
-            assert_eq!(pictures, [ms(500), ms(1000)], "{name}");
-            for picture in pictures {
-                assert!(sounds.iter().any(|s| s.abs_diff(picture) < ms(2)), "{name}: the beep at {picture:?} is heard at {sounds:?}");
+            if let Err(e) = write_beeping(&path, (320, 240), 30, 3, hevc, still) {
+                return crate::testing::skipped(e);
             }
+            for (picture, sound) in in_step(&path) {
+                assert!(sound.is_some_and(|s| s.abs_diff(picture) < ms(2)), "{name}, uncut: the beep at {picture:?} is heard at {sound:?}");
+            }
+            let (from, to) = super::super::trim(&path, &cut, ms(1200), ms(2300)).unwrap();
+            assert!(from.abs_diff(Duration::from_secs(1)) < ms(1) && to.abs_diff(ms(2300)) < ms(1), "from the keyframe at 1 s: {from:?} to {to:?}");
+            let (original, trimmed) = (std::fs::read(&path).unwrap(), std::fs::read(&cut).unwrap());
+            assert_eq!(&trimmed[..20], &original[..20], "{name}: the same kind of file (its ftyp)");
+            let (frames, _) = decoded(&cut, Duration::ZERO, MAX_SIZE);
+            let kept: Vec<u32> = (30..69).filter(|&i| !still(i)).collect();
+            assert_eq!(frames.iter().map(|f| which(&f.image)).collect::<Vec<_>>(), kept, "{name}");
+            assert!(frames.iter().zip(&kept).all(|(f, &i)| f.at.abs_diff(at(i) - Duration::from_secs(1)) < ms(1)), "{name}: each frame at its time");
+            let beeps = in_step(&cut);
+            assert_eq!(beeps.iter().map(|b| b.0).collect::<Vec<_>>(), [ms(500), ms(1000)], "{name}");
+            for (picture, sound) in beeps {
+                assert!(sound.is_some_and(|s| s.abs_diff(picture) < ms(2)), "{name}: the beep at {picture:?} is heard at {sound:?}");
+            }
+            assert!(info(&cut).sound, "{name}");
         }
+
+        // Without sound: the same frames, and no sound track.
+        let (path, cut) = (dir.join("Screen Recording silent.mov"), dir.join("Cut silent.mov"));
+        write(&path, (320, 240), 30, 3, false, false).unwrap();
+        super::super::trim(&path, &cut, ms(1200), ms(2300)).unwrap();
+        let (frames, failed) = decoded(&cut, Duration::ZERO, MAX_SIZE);
+        assert_eq!(failed, None);
+        assert_eq!(frames.iter().map(|f| which(&f.image)).collect::<Vec<_>>(), (30..69).collect::<Vec<_>>());
+        assert!(frames.iter().zip(30..).all(|(f, i)| f.at.abs_diff(at(i) - Duration::from_secs(1)) < ms(1)));
+        let info = info(&cut);
+        assert!(!info.sound && info.duration.is_some_and(|d| d.abs_diff(ms(1300)) < ms(1)), "{info:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

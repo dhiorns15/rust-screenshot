@@ -513,8 +513,7 @@ mod tests {
 
     /// One of macOS's own screen recordings, a QuickTime movie with gaps where the screen was
     /// still, saved as a GIF as an MP4 is: at its size, as long as it, each frame for as long as
-    /// it's on screen. It's never trimmed (see `Kind::can_trim`), only saved
-    /// as a GIF.
+    /// it's on screen.
     #[cfg(target_os = "macos")]
     #[test]
     fn saves_a_quicktime_movie_as_a_gif() {
@@ -522,9 +521,6 @@ mod tests {
         let src = dir.join("Screen Recording 2026-11-28 at 10.16.00.mov");
         crate::mac::encode::tests::write_beeping(&src, (160, 120), 30, 3, false, |i| i % 3 != 0).unwrap();
         assert_eq!(Kind::of(&src).and_then(target), Some(Kind::Gif));
-        assert!(!Kind::Mov.can_trim());
-        let trimmed = super::super::trimmed_path(&src);
-        assert!(super::super::trim(&src, &trimmed, Duration::ZERO, Duration::from_secs(1)).is_err() && !trimmed.exists());
 
         let dst = converted_path(&src, Kind::Gif);
         assert_eq!(dst.file_name().unwrap(), "Screen Recording 2026-11-28 at 10.16.00.gif");

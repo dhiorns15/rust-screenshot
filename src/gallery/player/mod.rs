@@ -59,12 +59,10 @@ impl Kind {
         }
     }
 
-    /// Trimming copies frames as they are, which RSnip can do for these (see `mp4` and `trim_gif`).
-    /// Not QuickTime movies: AVFoundation plays the sound of one cut that way 44 ms early, as it
-    /// does an AVFoundation MP4's (the cut leaves out the AAC sound's roll group, `sgpd` and
-    /// `sbgp`; see `avf::tests::a_cut_keeps_the_sound_in_step`).
+    /// Trimming copies frames as they are, which RSnip can do for these (see `mp4` and `trim_gif`):
+    /// a QuickTime movie is cut as an MP4 is, the two being the same boxes.
     pub fn can_trim(self) -> bool {
-        !matches!(self, Kind::WebM | Kind::Mov)
+        self != Kind::WebM
     }
 }
 
@@ -376,10 +374,10 @@ fn copy_gif(src: &Path, dst: &Path, from: Duration, to: Duration) -> Result<(), 
 }
 
 /// Copies `from`..`to` of a recording to `dst`, without re-encoding it; returns the part kept
-/// (an MP4's start moves back to a keyframe).
+/// (an MP4's start moves back to a keyframe, as a QuickTime movie's does).
 pub fn trim(src: &Path, dst: &Path, from: Duration, to: Duration) -> Result<(Duration, Duration), String> {
     match Kind::of(src) {
-        Some(Kind::Mp4) => Movie::open(src)?.cut(src, dst, from, to),
+        Some(Kind::Mp4 | Kind::Mov) => Movie::open(src)?.cut(src, dst, from, to),
         Some(Kind::Gif) => trim_gif(src, dst, from, to).map(|_| (from, to)),
         _ => Err("Only MP4 and GIF recordings can be trimmed".into()),
     }
@@ -753,7 +751,12 @@ impl Player {
                     if ui.button("Cancel").clicked() {
                         self.trim = None;
                     }
-                    let note = if self.kind == Kind::Mp4 { "Starts at the keyframe at or before the start (one every second)" } else { "Saves the kept part as a new GIF" };
+                    let note = match self.kind {
+                        Kind::Mp4 => "Starts at the keyframe at or before the start (one every second)",
+                        // macOS's own recordings may have them further apart.
+                        Kind::Mov => "Starts at the keyframe at or before the start",
+                        _ => "Saves the kept part as a new GIF",
+                    };
                     if ui.add(super::theme::primary_button("Save trimmed copy")).on_hover_text(note).clicked() {
                         request = Some(Request::Trim(from, to));
                     }
