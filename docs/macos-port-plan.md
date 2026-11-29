@@ -412,19 +412,54 @@ page. **Done when:** an older local bundle updates itself from a test release.
   sound 44 ms early. A cut keeps a sound track's roll group now; a source without one cuts
   exactly as before (tested). Whether Windows' or Linux's recordings carry the group, and so
   change, is not known here. Other sample groups are still left out of a cut.
-- **Where the second session stopped (usage limit):** integration at `3579565` + this note is
-  green on all three systems and holds E1, E4, E5, the cutter fix and the follow-up pass.
-  **E2 pin** is built on `macos/e2-pin` (pushed; the builder's checks clean, 775 tests) but
-  **not reviewed and not merged**: its diff was only partly read (the native `NSMenu` in
-  `src/mac/menu.rs` and the window's start looked right), nothing of it has run on a real
-  screen (the Mac was locked), and it has had no fix round. **E3 overlay** was still being
-  built on `macos/e3-overlay` when the builder was stopped: look at that branch and at its
-  worktree for uncommitted work, review what's there, and either finish it here or brief a new
-  builder from it. Then: one documents pass (the builders' sentences for E2, E3, E4 and E5 are
-  in this session's reports; E4 and E5's are summarised above), and the hands-on pass.
+- **E2 pin:** built, reviewed (no fix round), `macos/e2-pin` merged into integration.
+  `rsnip --pin <file> [--temporary]` is a role of its own on macOS (`gallery/pin.rs`, plain
+  egui; `Role::Pin`, floating on every Space): opens at actual size (shrunk to 90% of the
+  display under the pointer), drag to move, scroll to fade (never under 20%), Command-scroll or
+  pinch to zoom (25% to 400%, less if the graphics card's largest texture is smaller),
+  double-click or Esc closes, Command-C copies, Command-0 is actual size; the right-click menu
+  is AppKit's own (`mac/menu.rs`), as an egui menu is cut off by a small pin. The editor's pin
+  writes the edited picture to the runtime folder and the pin deletes it (`--temporary` only
+  ever deletes a file in that folder). Pinning has its own switch, `platform::PIN` (Windows and
+  macOS). Integration with it: clippy clean, 785 tests, Linux and Windows lint clean. Tried on
+  the real screen with a throwaway home folder and synthetic input: it opens on the floating
+  level at the picture's size in points, centred; scrolling fades it (to 0.7, back to 0.9);
+  Command-scroll zooms it about the pointer; the native menu opens and looks right, and its
+  Actual size and Save to library items work; the temporary file is deleted; a double-click and
+  Esc close it. For a person: the pinch, dragging it about, Command-C, and other Spaces.
+- **Sentences the extras' builders gave for the documents (one pass, after E3):**
+  - `docs/macos.md`, what works / library: "Drag a thumbnail out of the library to copy the file
+    into Finder, onto the Desktop, or into Mail, Messages, a chat app or a browser's upload area;
+    if it's one of several selected, all of them go. It's always a copy (holding Command doesn't
+    make it a move), and dropping it back on the library does nothing."
+  - same: "The library also lists macOS's own screen recordings (QuickTime `.mov` files from
+    Shift-Command-5 or QuickTime Player) in its folder. They show their first frame, play with
+    their sound, can be trimmed (the trimmed copy is another `.mov` beside it, starting at the
+    keyframe at or before where you chose) and can be saved as a GIF. A `.mov` that can't be
+    played (a codec macOS has no decoder for, a damaged file) says why in the player."
+  - same: "Pin to screen (in the editor's Export menu and a thumbnail's right-click menu) keeps a
+    picture on top of other windows on every Space. Drag it to move it, scroll over it to fade
+    it, Command-scroll or pinch to zoom it, and double-click it or press Esc to close it.
+    Right-click or Control-click it to copy it, save it to the library or show it at its actual
+    size. Pins stay open after the library and the menu-bar icon close."
+  - `docs/settings.md`, Library & editor: "**Bring in macOS's screenshots and recordings** (macOS,
+    off by default): moves new screenshots and screen recordings from where macOS saves them into
+    RSnip's folder. Only files macOS marked as its own captures are moved, never anything else
+    there, and a recording only once macOS has finished writing it." And for clean-up and Move
+    them here: "On macOS, macOS's screen recordings ("Screen Recording …") count as recordings
+    too."
+  - `docs/command-line.md`: "`rsnip --pin <file>` (Windows and macOS) pins a picture to the
+    screen."
+  - `docs/building.md`, by hand: "Drag out (macOS): drag a thumbnail to a Finder window and check
+    a copy arrives and the original stays; select two and drag both; drag one back onto the
+    library and check nothing is added; press Esc mid-drag and check nothing happens."
+  - Wherever pinning, dragging files out, `.mov` or "the display under the pointer" is given as a
+    limit of macOS (README, `docs/macos.md`'s "Not on macOS yet"), it no longer is. Also owed
+    from the follow-up pass: SMB on a Mac in `docs/destinations.md` (Homebrew's `samba`), and the
+    Windows-only rows of `docs/settings.md`'s General section.
+- **E3 overlay:** being built on `macos/e3-overlay` (the builder was stopped once and resumed).
 - **Extras, being built** (one builder each, from integration, sharing finished worktrees' build
-  folders through a `target` symlink as the disk is nearly full): E2 pin on `macos/e2-pin`, E3 overlay on
-  `macos/e3-overlay`. E6 waits for a certificate. Builders
+  folders through a `target` symlink as the disk is nearly full): E3 overlay on `macos/e3-overlay`, the last. E6 waits for a certificate. Builders
   from E5 on don't edit the documents: one documents pass at the end.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
