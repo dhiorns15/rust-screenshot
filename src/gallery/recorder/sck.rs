@@ -40,6 +40,7 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCFrameStatus, SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 
+use super::super::camera::Bubble;
 use super::super::platform::SoundDevice;
 use super::{write_gif, Area, Format, Recorded, GIF_FPS};
 use crate::mac::audio::{self, Microphone, Mixer, Piece};
@@ -74,8 +75,7 @@ pub struct Source {
     window: bool,
 }
 
-// For `rsnip --record` and `--record-screen`, which P10 wires in (see `background::record_mac`).
-#[allow(dead_code)]
+// For `rsnip --record` and `--record-screen` (see `background::record_mac`).
 impl Source {
     /// All of `display`, with all of its windows (an area of it is given to `start`).
     pub fn display(display: &Display) -> Result<Source, String> {
@@ -106,6 +106,44 @@ impl Source {
     /// camera bubble wouldn't be in it).
     pub fn is_window(&self) -> bool {
         self.window
+    }
+
+    /// The display it is, for a display picked in macOS's picker (to put the camera's bubble on):
+    /// the one the filter names (macOS 15.2 and later say), or else the one where its content is.
+    /// `None` for a window, or a display that can't be told.
+    pub fn picked_display(&self) -> Option<Display> {
+        if self.window {
+            return None;
+        }
+        let displays = screen::displays();
+        // SAFETY: `includedDisplays` is only called where the filter has it (macOS 15.2), and the
+        // display's id is a getter; `contentRect` is macOS 14's.
+        unsafe {
+            if self.filter.respondsToSelector(objc2::sel!(includedDisplays)) {
+                let named = self.filter.includedDisplays();
+                if let Some(id) = named.firstObject().map(|d| d.displayID()) {
+                    return displays.iter().find(|d| d.id == id).copied();
+                }
+            }
+            let rect = self.filter.contentRect();
+            showing(&displays, (rect.origin.x, rect.origin.y, rect.size.width, rect.size.height))
+        }
+    }
+}
+
+/// The display among `displays` whose content is `rect` (left, top, width and height, in points):
+/// the one at that place on the desktop, or, as the rectangle may be the display's own (from its
+/// top left), the only one that size.
+fn showing(displays: &[Display], (x, y, width, height): (f64, f64, f64, f64)) -> Option<Display> {
+    let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+    let sized = |d: &&Display| near(d.frame.width, width) && near(d.frame.height, height);
+    if let Some(there) = displays.iter().filter(sized).find(|d| near(d.frame.x, x) && near(d.frame.y, y)) {
+        return Some(*there);
+    }
+    let mut that_size = displays.iter().filter(sized);
+    match (that_size.next(), that_size.next()) {
+        (Some(only), None) if near(x, 0.0) && near(y, 0.0) => Some(*only),
+        _ => None,
     }
 }
 
@@ -682,14 +720,15 @@ pub struct Recording {
     /// Where it's written until it's finished (see `working_path`).
     working: PathBuf,
     notes: Vec<String>,
+    /// The camera's bubble, if it's shown (see `with_camera`).
+    camera: Option<Bubble>,
 }
 
 /// Starts recording `area` (in its pixels; all of it if None) of `source`, which is `frame` pixels
 /// (`Source::size`), as `format` says, into a new file in `folder`. Sound that can't be had is left
 /// out, and the recording's note says why; it fails only if the picture can't be recorded. The
-/// camera (`format.camera`) isn't this's to show: the background icon starts its bubble (P10), as on
-/// Linux.
-#[allow(dead_code)] // P10 starts recordings (see `background::record_mac`); until then, the tests do.
+/// camera (`format.camera`) isn't this's to show: the background icon starts its bubble and hands
+/// it over (see `with_camera`), as it knows where what's recorded is on the screen.
 pub fn start(source: &Source, frame: (u32, u32), area: Option<Area>, format: Format, folder: &Path) -> Result<Recording, String> {
     if !screen::allowed() {
         return Err(screen::refused());
@@ -749,10 +788,18 @@ pub fn start(source: &Source, frame: (u32, u32), area: Option<Area>, format: For
         let feed = feed.clone();
         std::thread::spawn(move || run(out, feed, with_sound.then_some(sound), fps, zero))
     };
-    Ok(Recording { started, stream: Some(stream), microphone, feed, writer: Some(writer), path, working, notes })
+    Ok(Recording { started, stream: Some(stream), microphone, feed, writer: Some(writer), path, working, notes, camera: None })
 }
 
 impl Recording {
+    /// With the camera's bubble shown for it, if there is one: it's closed when the recording
+    /// stops, once the last frame is in, and what it has to say about the camera goes in the
+    /// recording's note, as on Linux.
+    pub fn with_camera(mut self, camera: Option<Bubble>) -> Recording {
+        self.camera = camera;
+        self
+    }
+
     /// Stops it and finishes the file; nothing is left in the working folder if that fails.
     pub fn stop(mut self) -> Result<Recorded, String> {
         self.finish().map(|(recorded, _)| recorded)
@@ -761,6 +808,8 @@ impl Recording {
     /// `stop`, and what the recorder did.
     fn finish(&mut self) -> Result<(Recorded, Written), String> {
         let written = self.wind_up();
+        // Closed once the recording has stopped, so it's there to the end.
+        let camera = self.camera.take().and_then(Bubble::stop);
         let written = match written {
             Ok(written) => written,
             Err(e) => {
@@ -774,6 +823,7 @@ impl Recording {
         if let Some(Some(why)) = self.feed.stopped.lock().unwrap().clone() {
             notes.push(format!("macOS stopped the recording part way through ({why})."));
         }
+        notes.extend(camera);
         if let Err(e) = super::super::move_into_place(&self.working, &self.path) {
             let _ = std::fs::remove_file(&self.working);
             return Err(e);
@@ -818,7 +868,6 @@ impl Drop for Recording {
 }
 
 /// Recording needs nothing installed on macOS.
-#[allow(dead_code)] // P10's `begin` asks first, as Linux's does.
 pub fn available() -> Result<(), String> {
     Ok(())
 }
@@ -984,6 +1033,19 @@ mod tests {
     use crate::mp4::Movie;
 
     const MS: i64 = 1_000_000;
+
+    #[test]
+    fn tells_which_display_was_picked() {
+        let display = |id, x, width, height| Display { id, frame: screen::Frame { x, y: 0.0, width, height }, scale: 2.0, pixels: ((width * 2.0) as u32, (height * 2.0) as u32) };
+        let (built_in, beside) = (display(1, 0.0, 1512.0, 982.0), display(2, 1512.0, 1920.0, 1080.0));
+        let both = [built_in, beside];
+        assert_eq!(showing(&both, (1512.0, 0.0, 1920.0, 1080.0)), Some(beside), "where it is on the desktop");
+        assert_eq!(showing(&both, (0.0, 0.0, 1920.0, 1080.0)), Some(beside), "from its own top left, the only one that size");
+        let twins = [beside, display(3, -1920.0, 1920.0, 1080.0)];
+        assert_eq!(showing(&twins, (-1920.0, 0.0, 1920.0, 1080.0)).map(|d| d.id), Some(3));
+        assert_eq!(showing(&twins, (0.0, 0.0, 1920.0, 1080.0)), None, "two that size: it can't be told");
+        assert_eq!(showing(&both, (40.0, 60.0, 800.0, 600.0)), None, "no display's");
+    }
 
     #[test]
     fn evens_the_area_and_records_it_pixel_for_pixel() {

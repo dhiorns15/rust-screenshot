@@ -279,7 +279,7 @@ impl ImageSelection {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VideoSelection {
     Area,
-    /// A screen or window, picked in the desktop's own dialog (Linux).
+    /// A screen or window, picked in the desktop's own dialog (Linux) or macOS's picker.
     ScreenOrWindow,
 }
 
@@ -681,6 +681,8 @@ impl CapturePanel {
     fn video_devices(&mut self, ui: &mut Ui) {
         let on = |flag: options::Flag| flag.read(|name| self.env.setting(name));
         let (sound, microphone) = (on(options::RECORD_SOUND), on(options::RECORD_MICROPHONE));
+        // macOS records what the Mac plays without choosing an output: there's only the switch.
+        let sound = sound && cfg!(not(target_os = "macos"));
         if sound || microphone {
             // Greyed out with the switches, for GIFs.
             let gif = on(options::RECORD_GIF);

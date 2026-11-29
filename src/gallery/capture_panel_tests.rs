@@ -733,6 +733,26 @@ fn pinned_on_linux_it_still_closes_to_capture() {
     assert!(h.state().env.sandboxed().captures_started.is_empty());
 }
 
+/// macOS records what the Mac plays without choosing an output, so there's only the switch, and the
+/// microphone's list is in its place under the switches.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_the_computers_sound_is_only_a_switch() {
+    let h = panel("panel-mac-sound", |env| {
+        env.tray_app = false;
+        env.set_setting(options::CAPTURE_PANEL_TAB.name, 1);
+        env.set_setting(options::RECORD_MICROPHONE.name, 1);
+        env.sandboxed().outputs = vec![mic("speakers", "Speakers")];
+        env.sandboxed().microphones = vec![mic("built-in", "MacBook Air Microphone")];
+        env.set_text_setting(options::RECORD_MICROPHONE_DEVICE, "built-in");
+    });
+    assert!(h.query_by_value("Default output").is_none() && h.query_by_value("Speakers").is_none(), "no output to choose");
+    let microphone = h.get_by_value("MacBook Air Microphone").rect();
+    assert!(microphone.left() > h.get_by_label("Frame rate").rect().right(), "under the switches: {microphone:?}");
+    assert!(h.get_by_label("Record").rect().right() <= WIDTH - 14.0);
+}
+
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_long_device_name_does_not_push_the_button_off_the_panel() {
     let long = "Headphones (2- Arctis Nova Pro Wireless) via a rather long driver name";
