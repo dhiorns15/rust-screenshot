@@ -1483,6 +1483,43 @@ fn recordings_play_in_the_library() {
     assert!(h.state().player.is_none() && h.state().editor.is_some());
 }
 
+/// macOS's own screen recordings (QuickTime movies) are listed with their first frame, play with
+/// their sound, say what they are, and can be saved as GIFs; RSnip doesn't trim them, and says
+/// what it does trim.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_screen_recordings_are_listed_and_played() {
+    let dir = fixtures("kittest-mov");
+    let mov = dir.join("Screen Recording 2026-11-28 at 10.16.00.mov");
+    crate::mac::encode::tests::write(&mov, (320, 240), 30, 2, false, true).unwrap();
+    let env = Env::sandbox(dir);
+    let mut h = Harness::builder().with_size(SIZE).with_step_dt(1.0 / 60.0).build_eframe(move |cc| App::new(&cc.egui_ctx, env, None));
+    settle(&mut h);
+    wait_for_thumbs(&mut h);
+    let thumb = h.state().thumbs.get(&mov).map(|t| t.tex.size());
+    assert!(thumb.is_some_and(|[w, h]| (w as f32 / h as f32 - 4.0 / 3.0).abs() < 0.02), "its first frame, the recording's shape: {thumb:?}");
+
+    click(&mut h, "Screen Recording 2026-11-28 at 10.16.00");
+    assert!(h.state().player.as_ref().is_some_and(|p| p.path == mov) && h.state().editor.is_none(), "it plays in the viewer");
+    wait_for_frame(&mut h);
+    assert!(shows(&h, "0:00 / 0:02") && shows(&h, icon::SPEAKER_HIGH), "its length, and sound to mute");
+    let trim = format!("{} Trim", icon::SCISSORS);
+    assert!(disabled(&h, &trim));
+    let pointer = rect_of(&h, &trim).center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pointer));
+    for _ in 0..60 {
+        h.step();
+    }
+    assert!(h.query_by_label_contains("RSnip can trim MP4 and GIF recordings").is_some(), "says why not");
+    assert!(shows(&h, "Save as GIF…") && !disabled(&h, "Save as GIF…"));
+
+    click(&mut h, "Gallery");
+    click(&mut h, "Screen Recording 2026-11-28 at 10.16.00");
+    for text in ["MOV recording", "0:02, with sound", "320 × 240 px"] {
+        assert!(shows(&h, text), "{text:?}");
+    }
+}
+
 #[test]
 fn the_library_copies_files_on_every_system() {
     let mut h = harness("kittest-copy-files");

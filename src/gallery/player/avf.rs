@@ -4,7 +4,9 @@
 //! The sound is decoded by a reader of its own and played through `AVAudioEngine` from a moment
 //! set ahead, so it starts in step with the picture. (`AVPlayer` would play the file itself, but
 //! AVFoundation has it on the main thread only, which the library's decoders and the tests aren't
-//! on.) WebMs, which RSnip records on Linux, AVFoundation can't read.
+//! on.) WebMs, which RSnip records on Linux, AVFoundation can't read. QuickTime movies (macOS's
+//! own screen recordings) it reads as it does MP4s, and it's also what says how long one is, how
+//! big, and whether it has sound (`info`), where for an MP4 RSnip's own reader does.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -33,7 +35,7 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL};
 
-use super::{fit, Frame, Kind, Sink, Sound};
+use super::{fit, Frame, Info, Kind, Sink, Sound};
 use crate::mp4::Movie;
 
 /// Why a WebM doesn't play: AVFoundation has no decoder for them.
@@ -42,12 +44,31 @@ pub const WEBM: &str = "WebM recordings can't be played on macOS";
 /// How long AVFoundation is given to open a file.
 const OPENING: Duration = Duration::from_secs(10);
 
-/// Decodes `path` from `from`, frames no bigger than `max`, into `sink`; why not, if it can't.
+/// Decodes `path` from `from`, frames no bigger than `max`, into `sink`; why not, if it can't
+/// (and what AVFoundation threw, if it did, rather than ending RSnip: see `caught`).
 pub fn decode(path: &Path, from: Duration, max: (u32, u32), sink: &Sink) -> Result<(), String> {
     if Kind::of(path) == Some(Kind::WebM) {
         return Err(WEBM.into());
     }
-    unsafe { read(path, from, max, sink) }.map_err(|e| format!("Couldn't play it: {e}"))
+    caught(|| unsafe { read(path, from, max, sink) }).map_err(|e| format!("Couldn't play it: {e}"))
+}
+
+/// What AVFoundation says of a QuickTime movie (see `Kind::Mov`): how long its picture lasts, its
+/// size, and whether it has a sound track. Nothing is known of one it can't open.
+pub fn info(path: &Path) -> Info {
+    caught(|| unsafe { movie_info(path) }).unwrap_or_default()
+}
+
+unsafe fn movie_info(path: &Path) -> Result<Info, String> {
+    let (asset, video) = open(path, AVMediaTypeVideo)?;
+    let video = video.ok_or("it has no picture")?;
+    let natural = video.naturalSize();
+    let size = (natural.width.abs().round() as u32, natural.height.abs().round() as u32);
+    // Where the picture ends, which is when the player stops (a sound track may go on longer).
+    let range = video.timeRange();
+    let duration = time(range.start).zip(time(range.duration)).map(|(start, length)| start + length);
+    let sound = track(&asset, AVMediaTypeAudio)?.is_some();
+    Ok(Info { duration: duration.filter(|d| !d.is_zero()), size: Some(size).filter(|&(w, h)| w > 0 && h > 0), sound })
 }
 
 unsafe fn read(path: &Path, from: Duration, max: (u32, u32), sink: &Sink) -> Result<(), String> {
@@ -116,6 +137,12 @@ unsafe fn open(path: &Path, kind: Option<&'static AVMediaType>) -> Result<(Retai
     std::fs::metadata(path).map_err(|e| e.to_string())?;
     let url = NSURL::from_file_path(path).ok_or_else(|| format!("{} isn't a file's path", path.display()))?;
     let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+    let track = track(&asset, kind)?;
+    Ok((asset, track))
+}
+
+/// `asset`'s first track of `kind`, if it has one; an error if AVFoundation can't read it.
+unsafe fn track(asset: &AVURLAsset, kind: Option<&'static AVMediaType>) -> Result<Option<Retained<AVAssetTrack>>, String> {
     let (tx, rx) = channel();
     let handler = RcBlock::new(move |tracks: *mut NSArray<AVAssetTrack>, error: *mut NSError| {
         let found = match (tracks.as_ref(), error.as_ref()) {
@@ -126,7 +153,7 @@ unsafe fn open(path: &Path, kind: Option<&'static AVMediaType>) -> Result<(Retai
     });
     asset.loadTracksWithMediaType_completionHandler(key(kind), &handler);
     let track = rx.recv_timeout(OPENING).map_err(|_| "AVFoundation didn't open it".to_string())??;
-    Ok((asset, track.0))
+    Ok(track.0)
 }
 
 /// An AVFoundation object handed over from the queue it was made on: they're safe to use from any
@@ -190,8 +217,7 @@ pub fn sound(path: &Path, from: Duration, due: Instant) -> Option<Sound> {
 
 /// `sound`, and its thread.
 fn start(path: &Path, from: Duration, due: Instant) -> Option<(Sound, std::thread::JoinHandle<()>)> {
-    // A WebM's sound can't be played here either (see `WEBM`): the picture says so.
-    if Kind::of(path) != Some(Kind::Mp4) || !Movie::open(path).is_ok_and(|m| m.has_sound()) {
+    if !has_sound(path) {
         return None;
     }
     let (stop, ready, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
@@ -204,6 +230,17 @@ fn start(path: &Path, from: Duration, due: Instant) -> Option<(Sound, std::threa
         thread_ready.store(true, Ordering::Relaxed);
     });
     Some((Sound::new(ready, Stop(stop)).failing(failed), thread))
+}
+
+/// Whether `path` has a sound track to play.
+fn has_sound(path: &Path) -> bool {
+    match Kind::of(path) {
+        Some(Kind::Mp4) => Movie::open(path).is_ok_and(|m| m.has_sound()),
+        // Asked of AVFoundation, as everything about a QuickTime movie is (see `info`).
+        Some(Kind::Mov) => caught(|| unsafe { open(path, AVMediaTypeAudio) }).is_ok_and(|(_, track)| track.is_some()),
+        // A WebM's sound can't be played here either (see `WEBM`): the picture says so.
+        _ => false,
+    }
 }
 
 /// What `work` came to, or what it threw: `AVAudioEngine` throws an Objective-C exception rather
@@ -298,19 +335,7 @@ impl Pending {
 pub(super) unsafe fn play(path: &Path, from: Duration, due: Instant, stop: &AtomicBool, ready: &AtomicBool) -> Result<Duration, String> {
     let (asset, track) = open(path, AVMediaTypeAudio)?;
     let track = track.ok_or("it has none")?;
-    let (format_id, rate, channels, bits, yes, no) =
-        (NSNumber::new_u32(kAudioFormatLinearPCM), NSNumber::new_f64(RATE as f64), NSNumber::new_usize(CHANNELS), NSNumber::new_u32(32), NSNumber::new_bool(true), NSNumber::new_bool(false));
-    // Interleaved 32-bit float, at the rate and in the channels played.
-    let settings = dict(&[
-        (key(AVFormatIDKey), any(&*format_id)),
-        (key(AVSampleRateKey), any(&*rate)),
-        (key(AVNumberOfChannelsKey), any(&*channels)),
-        (key(AVLinearPCMBitDepthKey), any(&*bits)),
-        (key(AVLinearPCMIsFloatKey), any(&*yes)),
-        (key(AVLinearPCMIsNonInterleaved), any(&*no)),
-        (key(AVLinearPCMIsBigEndianKey), any(&*no)),
-    ]);
-    let output = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&track, Some(&settings));
+    let output = sound_output(&track);
     let reader = reader(&asset, &output, from)?;
     let mut sound = Decoded { output, reader, pending: Pending::new(frames(from)), ended: false };
 
@@ -349,6 +374,22 @@ pub(super) unsafe fn play(path: &Path, from: Duration, due: Instant, stop: &Atom
     }
     let played = playing.played().min(queued);
     Ok(Duration::from_nanos((played as u128 * 1_000_000_000 / RATE as u128) as u64))
+}
+
+/// What reads a sound track as interleaved 32-bit float, at the rate and in the channels played.
+unsafe fn sound_output(track: &AVAssetTrack) -> Retained<AVAssetReaderTrackOutput> {
+    let (format_id, rate, channels, bits, yes, no) =
+        (NSNumber::new_u32(kAudioFormatLinearPCM), NSNumber::new_f64(RATE as f64), NSNumber::new_usize(CHANNELS), NSNumber::new_u32(32), NSNumber::new_bool(true), NSNumber::new_bool(false));
+    let settings = dict(&[
+        (key(AVFormatIDKey), any(&*format_id)),
+        (key(AVSampleRateKey), any(&*rate)),
+        (key(AVNumberOfChannelsKey), any(&*channels)),
+        (key(AVLinearPCMBitDepthKey), any(&*bits)),
+        (key(AVLinearPCMIsFloatKey), any(&*yes)),
+        (key(AVLinearPCMIsNonInterleaved), any(&*no)),
+        (key(AVLinearPCMIsBigEndianKey), any(&*no)),
+    ]);
+    AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(track, Some(&settings))
 }
 
 /// A sound track being decoded, and what's decoded and not yet queued.
@@ -464,7 +505,7 @@ mod tests {
 
     use super::super::{decode as start, first_frame, MAX_SIZE};
     use super::*;
-    use crate::mac::encode::tests::write;
+    use crate::mac::encode::tests::{write, write_beeping};
 
     fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("rsnip-avf-{name}-{}", std::process::id()));
@@ -820,6 +861,149 @@ mod tests {
                 assert_eq!(failed, None);
                 let fps = frames.len() as f64 / begun.elapsed().as_secs_f64();
                 println!("{width} × {height} to {:?}: {} frames, {fps:.0} a second", frames[0].image.size, frames.len());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When each beep starts in `path`'s sound (see `encode::tests::write_beeping`), as
+    /// AVFoundation decodes it.
+    fn beeps(path: &Path) -> Vec<Duration> {
+        unsafe {
+            let (asset, track) = open(path, AVMediaTypeAudio).unwrap();
+            let output = sound_output(&track.expect("it has sound"));
+            let reader = reader(&asset, &output, Duration::ZERO).unwrap();
+            let (mut onsets, mut last_loud) = (Vec::new(), i64::MIN / 2);
+            while let Some(sample) = output.copyNextSampleBuffer() {
+                let (Some(at), Some(data)) = (time(sample.presentation_time_stamp()), sample.data_buffer()) else { continue };
+                let mut pcm = vec![0f32; data.data_length() / 4];
+                if pcm.is_empty() || data.copy_data_bytes(0, pcm.len() * 4, NonNull::new_unchecked(pcm.as_mut_ptr().cast())) != 0 {
+                    continue;
+                }
+                for (n, frame) in pcm.chunks_exact(CHANNELS).enumerate() {
+                    let t = frames(at) + n as i64;
+                    if frame[0].abs() > 0.1 {
+                        if t - last_loud > frames(ms(100)) {
+                            onsets.push(t);
+                        }
+                        last_loud = t;
+                    }
+                }
+            }
+            assert_ne!(reader.status(), AVAssetReaderStatus::Failed, "{}", failure(&reader));
+            onsets.into_iter().map(|t| Duration::from_nanos((t as u128 * 1_000_000_000 / RATE as u128) as u64)).collect()
+        }
+    }
+
+    /// Which frames a screen recording made by `write_beeping` has none for: as macOS's own, there
+    /// are gaps while the screen is still (every seventh frame here, but those on the half second).
+    fn still(i: u32) -> bool {
+        i % 7 == 3 && !i.is_multiple_of(15)
+    }
+
+    /// When frame `i` of a 30-frames-a-second test video is shown.
+    fn at(i: u32) -> Duration {
+        Duration::from_nanos(i as u64 * 1_000_000_000 / 30)
+    }
+
+    /// A QuickTime movie, as macOS's own screen recordings are, plays as an MP4 does: every frame
+    /// in order at its size and time, in H.264 and HEVC, with sound and without, and with the gaps
+    /// macOS leaves while the screen is still; from part way, from the keyframe before. What
+    /// AVFoundation says of it is what the player shows: its length, size, and whether it has
+    /// sound to play.
+    #[test]
+    fn plays_quicktime_movies() {
+        let dir = dir("mov");
+        for hevc in [false, true].into_iter().filter(|&hevc| !hevc || crate::mac::encode::hevc_available()) {
+            for sound in [false, true] {
+                let path = dir.join(format!("Screen Recording hevc {hevc} sound {sound}.mov"));
+                write(&path, (320, 240), 30, 2, hevc, sound).unwrap();
+                assert_eq!(&std::fs::read(&path).unwrap()[4..12], b"ftypqt  ", "a QuickTime movie");
+                let (frames, failed) = decoded(&path, Duration::ZERO, MAX_SIZE);
+                assert_eq!((frames.len(), failed), (60, None), "{}", path.display());
+                for (i, frame) in (0..).zip(&frames) {
+                    assert_eq!((frame.image.size, which(&frame.image)), ([320, 240], i), "{}", path.display());
+                    assert!(frame.at.abs_diff(at(i)) < ms(1), "frame {i} at {:?}", frame.at);
+                }
+                let info = info(&path);
+                assert_eq!((info.size, info.sound, has_sound(&path)), (Some((320, 240)), sound, sound), "{}", path.display());
+                assert!(info.duration.is_some_and(|d| d.abs_diff(Duration::from_secs(2)) < ms(1)), "{:?}", info.duration);
+                assert_eq!(super::super::info(&path), info, "the player asks AVFoundation");
+            }
+        }
+
+        let path = dir.join("Screen Recording still.mov");
+        write_beeping(&path, (320, 240), 30, 2, false, still).unwrap();
+        let (frames, failed) = decoded(&path, Duration::ZERO, MAX_SIZE);
+        let shown: Vec<u32> = (0..60).filter(|&i| i == 0 || i == 59 || !still(i)).collect();
+        assert_eq!(failed, None);
+        assert_eq!(frames.iter().map(|f| which(&f.image)).collect::<Vec<_>>(), shown);
+        assert!(frames.iter().zip(&shown).all(|(f, &i)| f.at.abs_diff(at(i)) < ms(1)), "each at its time");
+        let info = info(&path);
+        assert!(info.sound && info.duration.is_some_and(|d| d.abs_diff(Duration::from_secs(2)) < ms(1)), "{info:?}");
+        // At 1.75 s the screen was still (frame 52 is left out): frame 51 is on screen, decoded
+        // from the keyframe at 1 s.
+        let (frames, failed) = decoded(&path, ms(1750), MAX_SIZE);
+        assert_eq!(failed, None);
+        assert_eq!(frames.iter().map(|f| which(&f.image)).collect::<Vec<_>>(), shown[shown.iter().position(|&i| i == 51).unwrap()..]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `.mov` with junk inside, one cut short (its index is written last, so it has none) and one
+    /// that isn't there say why they can't be played and have no thumbnail, length or sound; one
+    /// in a codec AVFoundation has no decoder for says why too. Nothing AVFoundation does with
+    /// them ends RSnip.
+    #[test]
+    fn says_why_a_quicktime_movie_cant_be_played() {
+        let dir = dir("mov-broken");
+        let whole = dir.join("Whole.mov");
+        write(&whole, (320, 240), 30, 1, false, true).unwrap();
+        let bytes = std::fs::read(&whole).unwrap();
+        let junk = dir.join("Screen Recording junk.mov");
+        std::fs::write(&junk, "not a movie at all").unwrap();
+        let cut = dir.join("Screen Recording cut short.mov");
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        // Its picture said to be in a codec no one has.
+        let unknown = dir.join("Screen Recording unknown codec.mov");
+        let codec = bytes.windows(4).position(|w| w == b"avc1").expect("an H.264 picture");
+        std::fs::write(&unknown, [&bytes[..codec], b"rsnp", &bytes[codec + 4..]].concat()).unwrap();
+        for path in [&junk, &cut, &dir.join("Missing.mov"), &unknown] {
+            let (frames, failed) = decoded(path, Duration::ZERO, MAX_SIZE);
+            let failed = failed.unwrap_or_default();
+            assert!(frames.is_empty() && failed.starts_with("Couldn't play it: ") && failed.len() > 25, "{}: {failed}", path.display());
+            assert!(first_frame(path, (320, 240)).is_none());
+            if path != &unknown {
+                assert_eq!(info(path), Info::default(), "{}", path.display());
+                assert!(!has_sound(path) && sound(path, Duration::ZERO, Instant::now()).is_none());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cut of a recording with sound, as AVFoundation plays it: the picture and the sound in
+    /// step, each half second's beep with its frame (see `write_beeping`). It fails today, which
+    /// is why QuickTime movies aren't trimmed (`Kind::can_trim`): the cut leaves out the AAC
+    /// sound's roll group (`sgpd` and `sbgp`), and without it AVFoundation plays the sound 2112
+    /// samples (44 ms) early. AVFoundation's MP4s, RSnip's recordings on macOS, are cut the same
+    /// way; keeping the group (`sgpd` as it is, `sbgp` for the samples kept) puts both in step.
+    #[test]
+    #[ignore = "fails: AVFoundation plays a cut's sound 44 ms early (see above)"]
+    fn a_cut_keeps_the_sound_in_step() {
+        let dir = dir("cut-in-step");
+        for name in ["Recording.mp4", "Screen Recording.mov"] {
+            let (path, cut) = (dir.join(name), dir.join(format!("Cut {name}")));
+            write_beeping(&path, (320, 240), 30, 3, false, still).unwrap();
+            let (from, to) = Movie::open(&path).unwrap().cut(&path, &cut, ms(1200), ms(2300)).unwrap();
+            assert!(from.abs_diff(Duration::from_secs(1)) < ms(1) && to.abs_diff(ms(2300)) < ms(1), "from the keyframe at 1 s: {from:?} to {to:?}");
+            let (frames, failed) = decoded(&cut, Duration::ZERO, MAX_SIZE);
+            assert_eq!(failed, None);
+            assert_eq!(frames.iter().map(|f| which(&f.image)).collect::<Vec<_>>(), (30..69).filter(|&i| !still(i)).collect::<Vec<_>>(), "{name}");
+            // The beep at its start may be lost: the cut's first sound has nothing before it.
+            let pictures: Vec<Duration> = frames.iter().filter(|f| which(&f.image).is_multiple_of(15) && !f.at.is_zero()).map(|f| f.at).collect();
+            let sounds = beeps(&cut);
+            assert_eq!(pictures, [ms(500), ms(1000)], "{name}");
+            for picture in pictures {
+                assert!(sounds.iter().any(|s| s.abs_diff(picture) < ms(2)), "{name}: the beep at {picture:?} is heard at {sounds:?}");
             }
         }
         let _ = std::fs::remove_dir_all(&dir);

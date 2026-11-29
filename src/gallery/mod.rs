@@ -207,10 +207,12 @@ pub fn run(file: Option<PathBuf>) {
     let _ = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, Env::real(), file)))));
 }
 
-/// A screenshot or recording the library lists.
+/// A screenshot or recording the library lists. On macOS that's also its own screen recordings,
+/// QuickTime movies (see `player::Kind::Mov`).
 fn is_library_file(path: &Path) -> bool {
     let ext = path.extension().map(|x| x.to_ascii_lowercase());
-    matches!(ext.as_deref().and_then(|x| x.to_str()), Some("png" | "jpg" | "jpeg" | "gif" | "mp4" | "webm"))
+    let ext = ext.as_deref().and_then(|x| x.to_str());
+    matches!(ext, Some("png" | "jpg" | "jpeg" | "gif" | "mp4" | "webm")) || cfg!(target_os = "macos") && ext == Some("mov")
 }
 
 /// The screenshots and recordings in `dir`, as the library lists them.
@@ -425,7 +427,7 @@ impl App {
                 let size = (THUMB.x as u32 * 2, THUMB.y as u32 * 2);
                 let thumb = match player::Kind::of(&path) {
                     // Recordings show their first frame.
-                    Some(player::Kind::Mp4 | player::Kind::WebM) => player::first_frame(&path, size),
+                    Some(player::Kind::Mp4 | player::Kind::WebM | player::Kind::Mov) => player::first_frame(&path, size),
                     _ => image::open(&path).ok().map(|img| {
                         let t = img.thumbnail(size.0, size.1).to_rgba8();
                         ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw())
@@ -2074,6 +2076,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// macOS's own screen recordings, QuickTime movies, are listed there and nowhere else.
+    #[test]
+    fn quicktime_movies_are_listed_on_macos_only() {
+        let dir = sandbox_dir("listed-mov");
+        let names = ["Screen Recording 2026-11-28 at 10.16.00.mov", "Clip.MOV", "Screenshot a.png", "Recording b.mp4", "notes.txt"];
+        for name in names {
+            std::fs::write(dir.join(name), b"data").unwrap();
+        }
+        let mut listed: Vec<String> = library_files(&dir).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        listed.sort();
+        let mut expected = vec!["Recording b.mp4", "Screenshot a.png"];
+        if cfg!(target_os = "macos") {
+            expected.extend(["Clip.MOV", "Screen Recording 2026-11-28 at 10.16.00.mov"]);
+        }
+        expected.sort();
+        assert_eq!(listed, expected);
+        assert_eq!(is_video(&dir.join("Clip.MOV")), cfg!(target_os = "macos"), "a recording, opened in the player");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Playing recordings in the library, trimming them, and saving them in the other format (see
-//! `convert`). MP4s (and Linux's WebM) are decoded by the system, GStreamer on Linux (`gst`),
-//! Media Foundation on Windows (`mf`) and AVFoundation on macOS (`avf`), and GIFs by RSnip, on a thread of their own a few frames
-//! ahead; the player shows each frame when its time comes.
+//! `convert`). MP4s (and Linux's WebM, and macOS's own QuickTime movies) are decoded by the
+//! system, GStreamer on Linux (`gst`), Media Foundation on Windows (`mf`) and AVFoundation on macOS
+//! (`avf`), and GIFs by RSnip, on a thread of their own a few frames ahead; the player shows each
+//! frame when its time comes.
 
 #[cfg(target_os = "macos")]
 mod avf;
@@ -40,6 +41,10 @@ pub enum Kind {
     Mp4,
     Gif,
     WebM,
+    /// A QuickTime movie, as macOS's own screen recordings are (Shift-Command-5, QuickTime
+    /// Player). Only ever on macOS, where AVFoundation reads them; elsewhere a `.mov` is none.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Mov,
 }
 
 impl Kind {
@@ -48,13 +53,17 @@ impl Kind {
             "mp4" => Some(Kind::Mp4),
             "gif" => Some(Kind::Gif),
             "webm" => Some(Kind::WebM),
+            #[cfg(target_os = "macos")]
+            "mov" => Some(Kind::Mov),
             _ => None,
         }
     }
 
     /// Trimming copies frames as they are, which RSnip can do for these (see `mp4` and `trim_gif`).
+    /// Not a QuickTime movie: AVFoundation plays the sound of one cut that way 44 ms early, as it
+    /// does an AVFoundation MP4's (the cut leaves out the AAC sound's roll group, `sgpd`/`sbgp`).
     pub fn can_trim(self) -> bool {
-        self != Kind::WebM
+        !matches!(self, Kind::WebM | Kind::Mov)
     }
 }
 
@@ -64,7 +73,7 @@ impl Kind {
 pub struct Info {
     pub duration: Option<Duration>,
     pub size: Option<(u32, u32)>,
-    /// An MP4 or WebM with a sound track. (GIFs have none.)
+    /// An MP4, WebM or QuickTime movie with a sound track. (GIFs have none.)
     pub sound: bool,
 }
 
@@ -77,6 +86,12 @@ pub fn info(path: &Path) -> Info {
         Some(Kind::Gif) => gif_info(path).unwrap_or_default(),
         // Nothing else is known about a WebM without reading it all.
         Some(Kind::WebM) => Info { sound: webm_has_sound(path), ..Info::default() },
+        // AVFoundation, which plays it, says: RSnip's own reader would have to know QuickTime's
+        // ways (references to other files, uncompressed sound a sample at a time).
+        #[cfg(target_os = "macos")]
+        Some(Kind::Mov) => avf::info(path),
+        #[cfg(not(target_os = "macos"))]
+        Some(Kind::Mov) => Info::default(),
         None => Info::default(),
     }
 }
