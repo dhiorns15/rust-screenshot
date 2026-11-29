@@ -1,0 +1,329 @@
+# RSnip on macOS: port plan
+
+## Context
+
+RSnip supports Windows (native Win32 / Media Foundation) and Linux (D-Bus, portals, X11, GStreamer).
+On a Mac the non-Windows code path now compiles and the library opens, but nearly every OS service
+it calls is a Linux desktop service: there is no menu-bar icon, no recording, no camera, no playback,
+no OCR, no keychain, no hotkeys, no file chooser, and "open folder" silently does nothing. The goal
+is a real macOS version: everything Linux can do today, then the Windows-only extras.
+
+Decisions already taken:
+
+- **Scope:** Linux parity first, then the Windows-only extras (pin, drag-out, pause, window-click
+  capture, magnifier).
+- **Media:** native Apple frameworks through the `objc2` crates (ScreenCaptureKit, AVFoundation,
+  Vision). No GStreamer, Tesseract or Homebrew on macOS.
+- **Signing:** decided later. Bundle, dmg and updater work ad-hoc signed; a real identity is a
+  release-workflow switch.
+- **Targets:** Apple Silicon only (`aarch64-apple-darwin`), macOS 14 or later.
+- **Workflow:** planning and review in the Fable session; Opus subagents build one package each.
+  A failed review goes back to the building agent once; if still wrong, Fable fixes it.
+- **Landing:** one pull request per package against `main`, merged by the owner once CI is green
+  and the review has passed. Nothing ships for Mac until P7 adds release assets.
+- **Menu-bar icon:** click opens the capture panel, right-click or Control-click opens the menu,
+  as on Windows and Linux.
+
+Starting point: branch `macos-build`, 7 uncommitted files (Linux-only calls gated, `screencapture`
+screenshot, `osascript` notifications, picker texture fix). Build works; tests 631 pass / 1 fail.
+
+## Target architecture
+
+**cfg vocabulary** (plain built-in cfgs, no build-script aliases):
+`mac` = `cfg(target_os = "macos")`, `linux` = `cfg(not(any(windows, target_os = "macos")))`,
+`unix-shared` = `cfg(not(windows))`. BSDs stay on the `linux` side, as today.
+
+**Rule for all packages:** Linux and Windows behaviour must not change. Shared code is changed only
+by moving it or adding a cfg; new behaviour lives in mac-only files. We cannot build Linux or Windows
+here, so GitHub CI on the pushed branch is the check for those two.
+
+**Module layout after P0**
+
+| Area | Shared | Linux | macOS (new) |
+|---|---|---|---|
+| OS services | `gallery/platform/unix.rs` (locks, runtime dir, settings JSON, spawn, clipboard, dates) | `platform/linux.rs` (xdg-open, portals, autostart .desktop, fc-match, tesseract, gsettings, /proc) | `platform/mac.rs` |
+| Native bindings | | | `src/mac/{mod,app,screen,ocr,encode,audio,tray,notify,hotkeys,scroll}.rs` (like the Windows top-level modules) |
+| Recorder | `gallery/recorder/mod.rs` (`Format`, `Area`, `Recorded`, `MAX_LENGTH`, `write_gif`) | `recorder/gst.rs` | `recorder/sck.rs` |
+| Background process | `gallery/background/mod.rs` (command loop, request file, `finish`) | `background/{tray_linux,record_linux}.rs` | `background/{tray_mac,record_mac}.rs` |
+| Camera / player | `camera/mod.rs`, `player/mod.rs`, `player/convert.rs` | `camera/gst.rs`, `player/gst.rs` | `camera/avf.rs`, `player/avf.rs` |
+| Linux-only modules | | `portal`, `file_clipboard`, X11 `scroll`, `settings_window/linux_shortcuts` | |
+
+Cargo: ksni, zbus, x11rb and eframe's x11/wayland features move to the `linux` target table; a new
+mac table adds the objc2 0.6 family at 0.3.2 (the versions already in `Cargo.lock` via arboard and
+eframe), `block2` 0.6, `dispatch2` 0.3, `security-framework` 3 (already locked), `global-hotkey` 0.10.
+
+**Process model.** RSnip stays multi-process (library, Settings, capture panel, picker, camera
+bubble, background icon, all the same executable). On macOS only the library is a regular app with a
+Dock icon; every other role runs with the Accessory activation policy, set through eframe's
+`NativeOptions::event_loop_builder` and winit's `with_activation_policy`. One bundle id,
+`io.github.dhiorns15.RSnip` (matches the Linux metainfo id). Opening `RSnip.app` opens the library,
+which starts the background icon, as on Linux.
+
+**Permissions.** Screen Recording, Camera, Microphone and Accessibility are granted to the
+responsible app: `RSnip.app` when bundled, the terminal for `cargo run`. Every feature checks first
+and, when refused, says which System Settings pane to open. Nothing fails silently.
+
+**Displays (v1).** Capture and the picker work on the display under the mouse pointer; `--full`
+takes all displays composed into one image. A picker across all displays comes with the overlay
+extras (E3).
+
+## Work packages
+
+Each package is built by one Opus agent in its own git worktree, from a brief that quotes its
+section here. "Owns" lists the files it may edit; anything else needs a note in its report.
+
+### P0. Foundation (L, runs alone, first)
+- Commit the current `macos-build` work as the first commit.
+- Do the split in the table above as **pure moves plus cfg**: `platform/unix.rs` into
+  unix/linux/mac; `recorder.rs` into `recorder/{mod,gst,sck}`; `background.rs` into
+  `background/{mod,tray_linux,record_linux,tray_mac,record_mac}`; gate the Linux-only modules.
+- `platform/mac.rs` exports every function `linux.rs` does. Where the real version comes later it
+  returns a clear "not available on macOS yet" error or `None`; it never reports false success.
+  Fix now the ones that are trivially wrong: `open` (`/usr/bin/open`), `show_in_folder`
+  (`open -R`), autostart (returns an error instead of writing a `.desktop` file),
+  "bring in the desktop's screenshots" (off on macOS until P1).
+- Create every `src/mac/*.rs`, `camera/avf.rs`, `player/avf.rs`, `recorder/sck.rs` as stubs with
+  the final function signatures, and add all mac dependencies now, so later packages edit only
+  their own files and never `Cargo.toml`.
+- Add `platform::launch_options(Role)` at the five eframe launch sites (`gallery/mod.rs`,
+  `settings_window.rs`, `capture_panel.rs`, `pick_area.rs`, `camera/mod.rs`); a no-op on Windows
+  and Linux, filled in on macOS by P2 and P8.
+- Make `converts_on_a_thread_beside_the_recording` skip when no encoder exists, like its siblings
+  (`player/convert.rs:537`); clear the two macOS dead-code warnings.
+- Add a `macos` job to `.github/workflows/ci.yml` (`macos-15`, arm64): clippy `-D warnings`,
+  `cargo test --locked`, `ci/skipped-tests.sh`.
+- **Done when:** on this Mac build, clippy and tests are clean; `rsnip`, `rsnip --settings`,
+  `rsnip --full` behave as before; CI is green on windows, linux and macos; the Linux and Windows
+  diff is moves and cfg only.
+
+### P1. Platform services (M) — owns `platform/mac.rs`, `secrets.rs`, wording sites
+- File chooser: `NSOpenPanel`, hopped to the main queue (`Env::pick_folder` calls from a thread,
+  `env.rs:379-407`).
+- Secrets: a mac `imp` in `secrets.rs` on Keychain generic passwords via `security-framework`
+  (same surface as the Windows and Secret Service ones, including `get_quietly`).
+- Start at sign-in: `~/Library/LaunchAgents/io.github.dhiorns15.RSnip.plist` running `rsnip --tray`
+  (same shape as the Linux autostart file, `unix.rs:55-76`).
+- Paths: settings, crashes and push history under `~/Library/Application Support/RSnip`; runtime
+  folder there too (`run/`), not `$TMPDIR`, which macOS purges.
+- Annotation font: `/System/Library/Fonts/SFNS.ttf` if `ab_glyph` renders it well, else
+  `Supplemental/Arial Bold.ttf` (both exist on this Mac).
+- Trash through `NSFileManager` (`trash` crate's `DeleteMethod::NsFileManager`), avoiding the
+  Finder automation prompt. System info from `sysctl` and `NSProcessInfo`.
+- Bring-in: folder from `com.apple.screencapture location` (else `~/Desktop`), and only files
+  carrying the `com.apple.metadata:kMDItemIsScreenCapture` attribute, so nothing else on the
+  Desktop is ever moved. Off by default on macOS.
+- Wording: Ctrl to ⌘ in hover texts and notifications, keychain wording, no Linux package hints.
+- **Done when:** Settings can pick a folder; a push destination password round-trips through
+  Keychain; sign-in start survives a logout; unit tests cover plist text, path choice, bring-in filter.
+
+### P2. Screen capture and picker (L) — owns `src/mac/{screen,app}.rs`, `screenshot.rs` (mac grab), `pick_area.rs`
+- `screen.rs`: displays (id, frame in points, scale), `CGPreflightScreenCaptureAccess` /
+  `CGRequestScreenCaptureAccess`, and `SCScreenshotManager` capture of a display or rect to RGBA.
+  Replaces the `screencapture` shell-out.
+- `app.rs`: activation policy per role, and window helpers reached through the eframe frame's
+  AppKit handle (`NSWindow` level, collection behaviour, frame), as eframe's own
+  `native/macos.rs` does.
+- Picker: a borderless window covering the whole display above the menu bar and Dock, no Space
+  switch, frame drawn 1:1 in pixels. Replaces `with_fullscreen(true)` on macOS only.
+- **First step is a spike:** prove the overlay window (level, key focus for Esc/Enter, accessory
+  policy) before building on it. Fallback: winit's `set_simple_fullscreen`.
+- **Done when:** `--full`, `--region`, `--last`, `--delay`, `--text` (QR) work; the saved region
+  matches the drag to the pixel on this Retina screen; a refused permission gives the Settings hint.
+
+### P3. Text recognition (S) — owns `src/mac/ocr.rs`
+Vision `VNRecognizeTextRequest` (accurate, automatic language), producing the word-and-box structure
+`words.rs` consumes; library indexing runs at utility priority. **Done when:** `--text` copies text,
+library search finds words in a screenshot, a fixture-image test passes.
+
+### P4. Encoder and GIF to MP4 (M) — owns `src/mac/encode.rs`, mac `Mp4Out` in `player/convert.rs`
+`AVAssetWriter` wrapper shaped like Windows' `encode::Mp4` (`frame`, `audio`, `finish`): H.264 or
+HEVC, one keyframe per second, no frame reordering, AAC 48 kHz stereo. **Done when:** the convert
+tests pass for real on macOS and `mp4::Movie::open` reads the output.
+
+### P5. Player (M) — owns `player/avf.rs`
+`AVAssetReader` to RGBA frames with real seeking; sound through `AVPlayer` on the same file, tied to
+the existing clock in `player/mod.rs`; `first_frame` for thumbnails. WebM files show as not playable
+on macOS with a clear note. **Done when:** an MP4 plays with sound, scrubs and trims in the library.
+
+### P6. Camera (M) — owns `camera/avf.rs`
+`AVCaptureSession` frames cropped to the 480×480 RGBA `Sink`; camera list from
+`AVCaptureDeviceDiscoverySession`; permission check with a clear refusal note. Window behaviour
+comes from P8. **Done when:** `rsnip --camera` shows the live bubble and lists this Mac's cameras.
+
+### P7. Packaging (M) — owns `installer/macos/*`, `--write-icon` sizes, `release.yml` mac job
+`RSnip.app` (Info.plist with camera and microphone usage strings, min version 14.0), `.icns` from
+`icon_art.rs` via `iconutil`, `codesign` with `${CODESIGN_IDENTITY:--}`, `rsnip-vX.Y.Z-macos-arm64.dmg`
+for people and `.zip` for the updater. Notarization step runs only when its secrets exist.
+**Done when:** the bundle built here launches from Finder, permissions are attributed to RSnip, and
+a release-candidate tag produces both assets.
+
+### P8. Menu-bar icon and notifications (L, after P2) — owns `background/tray_mac.rs`, `src/mac/{tray,notify}.rs`, the mac arm of `background/mod.rs`
+- `NSStatusItem` built directly on `objc2-app-kit`, with the Linux menu (`background.rs:413`) and a
+  recording state. The AppKit run loop takes the main thread; the existing 500 ms command loop runs
+  on a worker and receives menu clicks through its existing channel.
+- Click opens the capture panel under the icon (`flyout_anchor` on macOS); right-click or
+  Control-click opens the menu. Panel and camera bubble get floating, all-Spaces, no-Dock behaviour.
+- Notifications through `UNUserNotificationCenter` when bundled, `osascript` when not.
+- **Done when:** the icon appears, every menu item works, captures notify as RSnip, and the Linux
+  desktop tests in CI still pass.
+
+### P9. Recorder core (XL, after P2 and P4) — owns `recorder/sck.rs`, `src/mac/audio.rs`
+- `SCStream` (display or `sourceRect` area, cursor on) feeding a fixed-rate writer loop that
+  re-sends the last frame when the screen is still, so files are constant frame rate like the
+  other platforms. This also makes pause cheap later.
+- Sound: system audio from `SCStream`; microphone from `AVCaptureAudioDataOutput` (SCK's own
+  microphone needs macOS 15); both mixed to one AAC track. macOS cannot pick an output device, so
+  `outputs()` is empty and Settings shows only the on/off switch.
+- GIF through the shared `write_gif`; MP4 H.264/HEVC; no WebM on macOS. 30-minute cap, notes
+  instead of failures for sound problems, `--check-recording`.
+- **Done when:** an ignored test records 3 s of the screen with a tone and `mp4.rs` reads video plus
+  one sound track; trimming the file works.
+
+### P10. Recording wired in (M, after P6, P8, P9) — owns `background/record_mac.rs`, recording flags in `env.rs`, settings rows
+`--record` (area on the pointer's display), `--record-screen` (system `SCContentSharingPicker`),
+stop by running again or from the icon, camera bubble, file copied and notified.
+**Done when:** area, screen and window recordings work from the icon and the command line.
+
+### P11. Hotkeys and Settings → Shortcuts (M, after P8) — owns `src/mac/hotkeys.rs`, `settings_window/mac_shortcuts.rs`
+`global-hotkey` (no Accessibility permission) registered by the background icon; shortcuts stored
+in RSnip's own settings and recorded in the Settings window like the Linux page. Only one default:
+⌘⇧2 for region capture. **Done when:** keys work with the library closed and rebinding takes effect
+without restarting.
+
+### P12. Scrolling capture (M, after P2) — owns `src/mac/scroll.rs`, mac arm of `gallery/scroll.rs`
+`CGEvent` wheel events (Accessibility permission, requested with an explanation), frames from
+`screen.rs`, stitched by `stitch.rs`; Esc stops. **Done when:** a long page captures as one image.
+
+### P13. Self-update (M, after P1 and P7) — owns the mac module in `update.rs`
+Pick the `-macos-arm64.zip` asset, verify the digest as today, unpack with `ditto`, verify the
+bundle id and signature, swap the bundle, relaunch. Not bundled or not writable: open the release
+page. **Done when:** an older local bundle updates itself from a test release.
+
+### P14. Docs and parity pass (S, last)
+`docs/macos.md`, README, CONTRIBUTING, issue templates, troubleshooting; then the full checklist below.
+
+## Status and corrections (kept up to date during the build)
+
+- **P0:** built, reviewed, pull request #15 open against `main` (branch `macos/p0-foundation`).
+  Also fixed there: macOS reports a server that hangs up at once as EINVAL, which made one
+  `http` test fail about one run in fifteen under load.
+- **P2:** built, one round of fixes (keyboard focus), reviewed. Pull request #16, stacked on #15
+  (branch `macos/p2-screen-capture`, worktree `.claude/worktrees/p2-screen-capture`). Adds `winit`
+  to the macOS dependencies so the activation policy is set through its event loop builder: P8
+  should do the same for the other accessory roles. Still to check by a person: drag accuracy, Esc
+  and Enter, a second display.
+- **P1:** built, reviewed. Pull request #17, stacked on #15 (branch `macos/p1-platform-services`,
+  worktree `.claude/worktrees/agent-a9648f6cb72a058e0`). Still to check by a person: the open
+  panels, sign-in start across a sign-out.
+- **P3:** built, reviewed. Pull request #18, stacked on #15 (`macos/p3-text-recognition`).
+- **P4:** built, reviewed. Pull request #19, stacked on #15 (`macos/p4-encoder`, tip 8523e60).
+  Open question for its CI: whether the hosted macOS VM has an H.264/HEVC encoder.
+- **P7:** built, reviewed. Pull request #20, stacked on #15 (`macos/p7-packaging`).
+- **P5:** built, reviewed. Pull request #21, stacked on #19 (`macos/p5-player`). Sound uses
+  `AVAudioEngine`, not `AVPlayer` (main-thread only). Adds the `objc2-core-media` feature to
+  `objc2-av-foundation`.
+- **`macos/integration`** (local only, worktree `.claude/worktrees/integration`, tip 515115c): P0 +
+  P1 + P2 + P3 + P4 + P5 + P7 merged, no conflicts, clippy clean, 638 tests pass. Later packages
+  branch from it until the pull requests merge; then they are rebased onto `main`.
+- **P13:** built, reviewed (install path read line by line), branch `macos/p13-self-update` pushed
+  for CI. No pull request yet: it sits on the integration branch, so it is opened against `main`
+  (rebased) once #15–#21 have merged. Its certificate-signed branch is tested only with canned
+  `codesign` output.
+- **P9:** built, reviewed, branch `macos/p9-recorder` pushed for CI; pull request after the merges.
+  Real recordings of the display, an area and a still screen pass here (constant frame count, 0
+  dropped; 19 ms picture/sound difference over 3 minutes, no drift). **The microphone has never
+  run on a real device**: the agent's command to raise the prompt was refused by the permission
+  system; the owner can run `asks_for_the_microphone`, `records_the_microphone` and
+  `mixes_the_microphone_with_the_macs_sound` (ignored tests) by hand. P10 must: ask for Screen
+  Recording and the microphone, present `SCContentSharingPicker` (`Source::picked`), start the
+  camera bubble (not for windows: `Source::is_window`), read the Format settings, notify.
+- **Follow-ups:** built, reviewed, branch `macos/followups` pushed for CI; pull request after the
+  merges.
+- **P5 follow-up in progress:** `player::avf::tests::plays_the_sound` asserts real-time playback
+  against the wall clock and failed on the hosted Mac (P13's branch run) and once here under
+  load; sent back to make the timing checks ignored-by-hand and the rest deterministic.
+- **P9 microphone:** both real-microphone tests now pass (the owner ran the prompt and allowed it).
+- **P5 fix:** pushed to #21 (4d9c777): real-time sound checks are a by-hand test now.
+- **P12:** built, reviewed, branch `macos/p12-scrolling-capture` pushed for CI; pull request after
+  the merges. With iTerm allowed under Accessibility, the real test scrolled its own window and
+  stitched 1232×13,796 from a 1,384 px area, all 300 lines once and in order (27 s in a debug
+  build under load). Untested: a browser, Terminal and Finder; natural scrolling turned on; Esc
+  mid-way. The tray menu's scrolling entry needs one line in `background/mod.rs`
+  (`screenshot::x11()` → `screenshot::scrolls()`), to do when P8 lands.
+- **P6, P8:** building from the integration branch, with the owner at the Mac.
+- **Waiting for the owner at the Mac** (screen locked since about 13:30): P6 camera (permission
+  prompt), P8 menu-bar icon (has to be seen), P12 scrolling capture (Accessibility prompt), the
+  microphone half of P9, and every hands-on check listed in the pull requests.
+- **Follow-ups to do on `main` once the pull requests merge:** the "Ctrl+V" and Tesseract wording
+  in `screenshot.rs`/`gallery/mod.rs`/`env.rs`/`words.rs` (lines listed in P3's report), drop the
+  `AVAILABLE` gate in `platform/mac.rs`, and draw the window (Dock) icon with `render_mac` on macOS
+  (`window_icon()` in `gallery/mod.rs`).
+- **Existing Windows flake, not ours:** `encode::tests::mp4_without_sound_has_only_video_and_ignores_audio`
+  fails now and then on the hosted Windows runner ("no samples were processed by the sink").
+- **Wording follow-up after #16 and #17 merge:** the "Ctrl+V" notification in `screenshot.rs`, and
+  the Tesseract messages P3 reports.
+- **Agent worktrees are created from `main`:** every brief must tell the agent to
+  `git switch -c <branch> <base commit>` first. Run two agents at a time (8 GB of memory).
+- **No session URL** in commit messages or pull requests (owner's instruction); #15's existing
+  commits keep theirs.
+- **Correction:** `settings_window/linux_shortcuts.rs` is compiled and tested on Windows too, so it
+  stays compiled everywhere. Until P11, Settings → Shortcuts on macOS shows the Linux "copy this
+  command" page; P11 adds the macOS page beside it and picks it on macOS.
+- **Review aid:** Linux and Windows can be linted from this Mac without linking
+  (`cargo clippy --locked --target x86_64-unknown-linux-gnu|x86_64-pc-windows-msvc --all-targets`,
+  with the rustup targets installed, `clang` as the C compiler with a few stub headers, and a
+  stand-in for `lib.exe`). It proves they compile warning-free, not that they behave the same.
+  Scripts: `lcheck.sh` and `wcheck.sh` in this session's scratchpad.
+- **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
+  package deletes its own markers and any `allow(dead_code)` put there for it.
+
+## Order and parallelism
+
+| Wave | Packages | Notes |
+|---|---|---|
+| 0 | P0 | Alone. Everything else branches from it. |
+| 1 | P1, P2, P3, P4, P5, P6, P7 | File-disjoint. At most 3 agents at once (6 CPU threads, one build tree each). P2 first: three packages wait on it. |
+| 2 | P8, P9, P12, P13 | |
+| 3 | P10, P11 | |
+| 4 | P14 | |
+
+## Build and review loop (per package)
+
+1. Opus agent works in a worktree from the current base, follows its section, and reports: what it
+   did, what it could not verify, any file touched outside "Owns".
+2. Fable reviews here: reads the whole diff; runs `cargo build`, `cargo clippy --locked
+   --all-targets -- -D warnings`, `cargo test --locked`; runs the package's "Done when" steps on
+   this Mac (you are asked only for steps needing a person: permission prompts, dragging).
+3. Problems go back to the same agent once. Anything still wrong is fixed in this session.
+4. The branch is pushed and opened as a pull request against `main`, so Windows, Linux and macOS
+   CI run. The owner merges; nothing merges with a red job. The next wave branches from the
+   updated `main`.
+
+## Risks, each checked early in its package
+
+- **Overlay window through eframe** (P2): level and focus may fight winit. Spike first; fallback named.
+- **Main-thread run loop for the icon** (P8): the one real restructuring of shared Linux code.
+  Guarded by keeping the loop body unchanged and by the Linux desktop tests.
+- **objc2 coverage and delegate threading** (P9): `SCStreamOutput` on a dispatch queue feeding
+  Rust. If a binding is missing, call it with `msg_send!`; do not add Swift.
+- **Ad-hoc signing and permissions** (P7, P13): macOS ties grants to the code signature, so with
+  ad-hoc signing users must re-grant Screen Recording after each update. A stable identity
+  (Developer ID, or a self-signed certificate kept as a CI secret) removes this; the workflow takes
+  either through `CODESIGN_IDENTITY`.
+- **Hosted macOS runners** lack screen and camera permission: such tests skip through
+  `testing::skipped` and are run by hand here.
+- **Regression on Linux/Windows** from P0's moves: reviewed as moves, proven by CI.
+
+## End-to-end verification (P14)
+
+On this Mac, from a bundle built by P7: first-run permission prompts; every capture mode; picker
+accuracy; library, editor, search by text; MP4 and GIF recording with system sound, microphone and
+camera; playback, trim, convert; menu-bar menu, capture panel, hotkeys; push to one destination with
+a Keychain password; start at sign-in; update from a previous build. `cargo test` and clippy clean;
+CI green on all three systems.
+
+## Later: extras (planned after parity)
+
+E1 pause recording (icon menu). E2 pin to screen. E3 capture overlay: all displays at once, click a
+window, magnifier. E4 drag files out of the library. E5 `.mov` in the library and bring-in of macOS
+screen recordings. E6 Developer ID signing, notarization, `SMAppService`.
