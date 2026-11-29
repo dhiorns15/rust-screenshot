@@ -174,6 +174,9 @@ pub fn set_appearance(ctx: &egui::Context, appearance: Appearance) {
 
 pub fn add_icons(fonts: &mut egui::FontDefinitions) {
     egui_phosphor::add_to_fonts(fonts, egui_phosphor::Variant::Regular);
+    // In monospaced text too, last, so it only fills in its own (private-use) characters: macOS's
+    // shortcuts' modifiers in their key caps, say.
+    fonts.families.entry(egui::FontFamily::Monospace).or_default().push("phosphor".into());
 }
 
 pub fn tool_icon(tool: Tool) -> &'static str {

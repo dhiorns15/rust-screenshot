@@ -93,8 +93,8 @@ impl SettingsApp {
         }
         let muted = theme::palette(ui).muted;
         ui.label(RichText::new("Shortcuts work while RSnip is in the menu bar, even with the library closed.").color(muted));
-        let system = "Keys macOS keeps for itself don't reach RSnip: ⇧⌘3, ⇧⌘4 and ⇧⌘5 are its own screenshot keys, unless \
-                      they're turned off in System Settings → Keyboard → Keyboard Shortcuts → Screenshots.";
+        let system = "Keys macOS keeps for itself don't reach RSnip: Shift-Command-3, Shift-Command-4 and Shift-Command-5 are its own screenshot keys, unless \
+                      they're turned off in System Settings > Keyboard > Keyboard Shortcuts > Screenshots.";
         ui.label(RichText::new(system).color(muted));
     }
 

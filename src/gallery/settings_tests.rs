@@ -2076,28 +2076,28 @@ fn waiting(h: &Harness<SettingsApp>) -> bool {
 #[test]
 fn mac_shortcuts_are_recorded_here_and_all_stored() {
     use eframe::egui::{Key, Modifiers};
-    use shortcuts::mac::{COMMAND, CONTROL, OPTION, REGION, SHIFT};
+    use shortcuts::mac::{name, COMMAND, CONTROL, OPTION, REGION, SHIFT};
     let mut h = mac_shortcuts("settings-shortcuts-mac", |_| {});
-    assert!(h.query_by_label("⇧⌘2").is_some(), "the default");
+    assert!(h.query_by_label(&name(REGION)).is_some(), "the default");
     assert_eq!(h.get_all_by_label("None").count(), shortcuts::COUNT - 1);
     assert!(h.query_by_label_contains("even with the library closed").is_some());
-    assert!(h.query_by_label_contains("⇧⌘3, ⇧⌘4 and ⇧⌘5").is_some(), "macOS's own");
+    assert!(h.query_by_label_contains("Shift-Command-3, Shift-Command-4 and Shift-Command-5").is_some(), "macOS's own");
     assert!(h.query_by_label_contains("isn't in the menu bar").is_none(), "it's running");
     assert!(h.state().env.setting(Action::Region.setting()).is_none(), "nothing stored until something changes");
 
     set_key(&mut h, Action::Full);
     assert_eq!(note(&h).as_deref(), Some("Press the new shortcut for capture all screens (Esc cancels)."));
     assert!(waiting(&h), "the icon hands over keys it holds");
-    // ⇧ only types: it waits for another.
+    // Shift only types: it waits for another.
     press(&mut h, Key::A, Some(Key::A), Modifiers::SHIFT);
     assert!(note(&h).is_some_and(|n| n.contains("typing")));
     assert!(h.query_by_label("Press the keys…").is_some(), "still waiting");
     press(&mut h, Key::F, Some(Key::F), Modifiers::MAC_CMD | Modifiers::ALT);
     assert!(h.query_by_label("Press the keys…").is_none());
     assert!(!waiting(&h), "done waiting");
-    assert!(h.query_by_label("Option-⌘F").is_some());
-    assert_eq!(note(&h).as_deref(), Some("Option-⌘F now runs capture all screens."));
     let full = 0x46 | OPTION | COMMAND;
+    assert!(h.query_by_label(&name(full)).is_some());
+    assert_eq!(note(&h), Some(format!("{} now runs capture all screens.", name(full))));
     assert_eq!(mac_table(&h), [REGION, full, 0, 0, 0, 0]);
     for action in Action::ALL {
         assert!(h.state().env.setting(action.setting()).is_some(), "{action:?} stored, so the default doesn't come back");
@@ -2107,15 +2107,15 @@ fn mac_shortcuts_are_recorded_here_and_all_stored() {
     set_key(&mut h, Action::Record);
     press(&mut h, Key::Quote, Some(Key::Num2), Modifiers::SHIFT | Modifiers::MAC_CMD);
     assert_eq!(mac_table(&h), [0, full, 0, 0, REGION, 0]);
-    assert_eq!(note(&h).as_deref(), Some("⇧⌘2 now runs record screen area, instead of capture region."));
+    assert_eq!(note(&h), Some(format!("{} now runs record screen area, instead of capture region.", name(REGION))));
 
-    // A function key alone will do; Control is a word (egui's fonts have no ⌃).
+    // A function key alone will do.
     set_key(&mut h, Action::Text);
     press(&mut h, Key::F5, Some(Key::F5), Modifiers::NONE);
     set_key(&mut h, Action::Last);
     press(&mut h, Key::ArrowLeft, Some(Key::ArrowLeft), Modifiers::CTRL | Modifiers::SHIFT);
     assert_eq!(mac_table(&h), [0, full, 0x25 | CONTROL | SHIFT, 0, REGION, 0x74]);
-    assert!(h.query_by_label("Control-⇧←").is_some() && h.query_by_label("F5").is_some());
+    assert!(h.query_by_label(&name(0x25 | CONTROL | SHIFT)).is_some() && h.query_by_label("F5").is_some());
 
     // Esc cancels, leaving it as it was.
     set_key(&mut h, Action::Last);
@@ -2140,11 +2140,11 @@ fn mac_shortcuts_are_recorded_here_and_all_stored() {
 fn a_key_thats_already_a_shortcut_comes_from_the_menu_bar_icon() {
     let mut h = mac_shortcuts("settings-shortcuts-mac-relay", |_| {});
     set_key(&mut h, Action::Full);
-    // ⇧⌘2 is the region's, so macOS gives it to the icon, which hands it over (see `tray_mac`).
+    // Shift-Command-2 is the region's, so macOS gives it to the icon, which hands it over (see `tray_mac`).
     assert!(relay(&h).hand_over(shortcuts::mac::REGION, std::time::SystemTime::now()));
     settle(&mut h);
     assert_eq!(mac_table(&h), [0, shortcuts::mac::REGION, 0, 0, 0, 0]);
-    assert_eq!(note(&h).as_deref(), Some("⇧⌘2 now runs capture all screens, instead of capture region."));
+    assert_eq!(note(&h), Some(format!("{} now runs capture all screens, instead of capture region.", shortcuts::mac::name(shortcuts::mac::REGION))));
     assert_eq!(relay(&h).take(), None, "taken");
 
     // Cancelling, or going to another section, stops the icon handing keys over.
@@ -2192,5 +2192,5 @@ fn mac_shared_keys_are_flagged() {
         env.set_setting(Action::Region.setting(), shortcuts::mac::REGION);
         env.set_setting(Action::Text.setting(), shortcuts::mac::REGION);
     });
-    assert!(h.query_by_label("⇧⌘2 is set for both Capture region and capture text (ocr); only one of them will run.").is_some());
+    assert!(h.query_by_label(&format!("{} is set for both Capture region and capture text (ocr); only one of them will run.", shortcuts::mac::name(shortcuts::mac::REGION))).is_some());
 }

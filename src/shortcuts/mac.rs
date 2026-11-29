@@ -4,12 +4,13 @@
 //! is `mac::hotkeys`'s.
 //!
 //! They're stored as Windows' are (see `shortcuts`), with Windows' key codes, and Win meaning
-//! Command (⌘), Ctrl Control and Alt Option.
+//! Command, Ctrl Control and Alt Option.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{Key, Modifiers};
+use egui_phosphor::regular as icon;
 
 use super::{valid, Action, Table, COUNT};
 
@@ -18,16 +19,21 @@ pub const SHIFT: u32 = 2 << 16;
 pub const OPTION: u32 = 4 << 16;
 pub const COMMAND: u32 = 8 << 16;
 
-/// ⇧⌘2, the one shortcut RSnip has from the start: a region capture, beside macOS's own ⇧⌘3,
-/// ⇧⌘4 and ⇧⌘5.
+/// Shift-Command-2, the one shortcut RSnip has from the start: a region capture, beside macOS's
+/// own Shift-Command-3, 4 and 5.
 pub const REGION: u32 = 0x32 | SHIFT | COMMAND;
 
-/// The modifiers in the order Apple writes them. Control and Option are words, as the fonts RSnip
-/// has (egui's) have no ⌃ or ⌥.
-const MODIFIERS: [(u32, &str); 4] = [(CONTROL, "Control-"), (OPTION, "Option-"), (SHIFT, "⇧"), (COMMAND, "⌘")];
+/// The modifiers in the order Apple writes them: each as drawn, and in words. They're drawn with
+/// RSnip's icon font (Phosphor), as egui's text fonts have no ⌃ or ⌥: all four alike.
+const MODIFIERS: [(u32, &str, &str); 4] =
+    [(CONTROL, icon::CONTROL, "Control"), (OPTION, icon::OPTION, "Option"), (SHIFT, icon::ARROW_FAT_UP, "Shift"), (COMMAND, icon::COMMAND, "Command")];
+
+/// The arrow keys, drawn with the icon font too.
+const ARROWS: [(u32, &str); 4] = [(0x25, icon::ARROW_LEFT), (0x26, icon::ARROW_UP), (0x27, icon::ARROW_RIGHT), (0x28, icon::ARROW_DOWN)];
 
 /// Every key a shortcut can have here: its Windows key code (as stored), egui's name for the key
-/// at its place on the keyboard (US layout's: so `Quote` is the key right of L), and what it's called on a Mac. Esc isn't one: it cancels.
+/// at its place on the keyboard (US layout's: so `Quote` is the key right of L), and what it's
+/// called on a Mac. Esc isn't one: it cancels.
 pub const KEYS: [(u32, Key, &str); 80] = [
     (0x41, Key::A, "A"),
     (0x42, Key::B, "B"),
@@ -86,19 +92,19 @@ pub const KEYS: [(u32, Key, &str); 80] = [
     (0x82, Key::F19, "F19"),
     (0x83, Key::F20, "F20"),
     (0x20, Key::Space, "Space"),
-    (0x0D, Key::Enter, "↩"),
-    (0x09, Key::Tab, "⇥"),
-    // A Mac's delete key, and fn-delete (egui's fonts have no ⌫ or ⌦, nor ⇞ or ⇟).
+    (0x0D, Key::Enter, "Return"),
+    (0x09, Key::Tab, "Tab"),
+    // A Mac's delete key, and fn-delete.
     (0x08, Key::Backspace, "Delete"),
     (0x2E, Key::Delete, "Forward Delete"),
-    (0x24, Key::Home, "↖"),
-    (0x23, Key::End, "↘"),
+    (0x24, Key::Home, "Home"),
+    (0x23, Key::End, "End"),
     (0x21, Key::PageUp, "Page Up"),
     (0x22, Key::PageDown, "Page Down"),
-    (0x25, Key::ArrowLeft, "←"),
-    (0x26, Key::ArrowUp, "↑"),
-    (0x27, Key::ArrowRight, "→"),
-    (0x28, Key::ArrowDown, "↓"),
+    (0x25, Key::ArrowLeft, "Left Arrow"),
+    (0x26, Key::ArrowUp, "Up Arrow"),
+    (0x27, Key::ArrowRight, "Right Arrow"),
+    (0x28, Key::ArrowDown, "Down Arrow"),
     (0xBD, Key::Minus, "-"),
     (0xBB, Key::Equals, "="),
     (0xDB, Key::OpenBracket, "["),
@@ -133,8 +139,8 @@ fn is_function_key(code: u32) -> bool {
     (0x70..=0x83).contains(&code)
 }
 
-/// Why `key` can't be a global shortcut, if it can't: it needs ⌘, Control or Option (with only ⇧, or nothing,
-/// it's typing), unless it's a function key, which does nothing by itself.
+/// Why `key` can't be a global shortcut, if it can't: it needs Command, Control or Option (with
+/// only Shift, or nothing, it's typing), unless it's a function key, which does nothing by itself.
 pub fn refusal(key: u32) -> Option<&'static str> {
     let code = key & 0xFFFF;
     if known(code).is_none() || valid(key) == 0 {
@@ -144,27 +150,40 @@ pub fn refusal(key: u32) -> Option<&'static str> {
         return None;
     }
     if key & SHIFT != 0 {
-        Some("⇧ and a key is only typing: hold ⌘, Control or Option too.")
+        Some("Shift and a key is only typing: hold Command, Control or Option too.")
     } else {
-        Some("Hold ⌘, Control or Option with that key; only function keys work on their own.")
+        Some("Hold Command, Control or Option with that key; only function keys work on their own.")
     }
 }
 
-/// A shortcut's name, as macOS writes them as far as RSnip's fonts go: `⇧⌘2`, `Control-Option-F5`,
-/// `⌘Space`.
+/// A shortcut's name as macOS draws them, ⇧⌘2 or ⌘Space, with the modifiers and arrows from
+/// RSnip's icon font: for its windows only (see `words` for anywhere else).
 pub fn name(key: u32) -> String {
     let code = key & 0xFFFF;
     let mut name: String = MODIFIERS.iter().filter(|m| key & m.0 != 0).map(|m| m.1).collect();
-    match known(code) {
-        Some((_, _, key)) => name.push_str(key),
-        None => name.push_str(&format!("Key 0x{code:02X}")),
+    match ARROWS.iter().find(|a| a.0 == code) {
+        Some((_, arrow)) => name.push_str(arrow),
+        None => name.push_str(&key_words(code)),
     }
     name
 }
 
+/// A shortcut's name as Apple writes it out: `Shift-Command-2`, `Command-Left Arrow` (for the
+/// menu-bar icon's messages, which only macOS has).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn words(key: u32) -> String {
+    let modifiers = MODIFIERS.iter().filter(|m| key & m.0 != 0).map(|m| m.2.to_owned());
+    modifiers.chain([key_words(key & 0xFFFF)]).collect::<Vec<_>>().join("-")
+}
+
+/// The key `code` is, in words.
+fn key_words(code: u32) -> String {
+    known(code).map_or_else(|| format!("Key 0x{code:02X}"), |k| k.2.to_owned())
+}
+
 /// A key pressed in the Settings window, with the modifiers held, as a shortcut, or why it can't
 /// be one. The key is taken by its place on the keyboard (`physical`), as macOS registers
-/// shortcuts by place: so ⇧2 is 2, not @ or ".
+/// shortcuts by place: so Shift-2 is 2, not @ or ".
 pub fn pressed(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Result<u32, &'static str> {
     let place = |key: Key| KEYS.into_iter().find(|k| k.1 == key).map(|k| k.0);
     let Some(code) = physical.and_then(place).or_else(|| place(key)) else { return Err("That key can't be a shortcut; try another.") };
@@ -258,7 +277,7 @@ mod tests {
     fn only_a_region_capture_by_default_and_nothing_from_older_rsnips() {
         let none = |_: &str| None;
         assert_eq!(load(none), [REGION, 0, 0, 0, 0, 0]);
-        assert_eq!(name(REGION), "⇧⌘2");
+        assert_eq!(words(REGION), "Shift-Command-2");
         assert_eq!(load(|name| (name == "Hotkey").then_some(0x58 | COMMAND)), defaults(), "Windows' old single hotkey isn't taken");
     }
 
@@ -285,7 +304,7 @@ mod tests {
         assert!(refusal(0x41).unwrap().contains("only function keys work on their own"), "A");
         assert!(refusal(0x20).is_some(), "Space");
         assert!(refusal(0x0D).is_some(), "Enter");
-        assert!(refusal(0x32 | SHIFT).unwrap().contains("typing"), "⇧2 is @");
+        assert!(refusal(0x32 | SHIFT).unwrap().contains("typing"), "Shift-2 is @");
         assert!(refusal(0x2C | COMMAND).unwrap().contains("can't be a shortcut"), "no Print Screen on a Mac");
         assert!(refusal(0x84 | COMMAND).is_some(), "F21: macOS has none");
         assert!(refusal(0).is_some());
@@ -293,27 +312,38 @@ mod tests {
 
     #[test]
     fn names_are_macs() {
-        assert_eq!(name(0x74 | CONTROL | OPTION), "Control-Option-F5");
-        assert_eq!(name(0x20 | COMMAND), "⌘Space");
-        assert_eq!(name(0x41 | COMMAND | SHIFT | OPTION | CONTROL), "Control-Option-⇧⌘A", "in Apple's order");
-        assert_eq!(name(0x25 | COMMAND), "⌘←");
-        assert_eq!(name(0x28 | OPTION), "Option-↓");
-        assert_eq!(name(0x08 | COMMAND), "⌘Delete");
-        assert_eq!(name(0x0D | COMMAND), "⌘↩");
-        assert_eq!(name(0xBF | COMMAND), "⌘/");
+        let (ctrl, opt, shift, cmd) = (icon::CONTROL, icon::OPTION, icon::ARROW_FAT_UP, icon::COMMAND);
+        assert_eq!(name(0x74 | CONTROL | OPTION), format!("{ctrl}{opt}F5"));
+        assert_eq!(name(0x20 | COMMAND), format!("{cmd}Space"));
+        assert_eq!(name(0x41 | COMMAND | SHIFT | OPTION | CONTROL), format!("{ctrl}{opt}{shift}{cmd}A"), "in Apple's order");
+        assert_eq!(name(0x25 | COMMAND), format!("{cmd}{}", icon::ARROW_LEFT));
+        assert_eq!(name(0x28 | OPTION), format!("{opt}{}", icon::ARROW_DOWN));
+        assert_eq!(name(0x08 | COMMAND), format!("{cmd}Delete"));
+        assert_eq!(name(0x0D | COMMAND), format!("{cmd}Return"));
+        assert_eq!(name(0xBF | COMMAND), format!("{cmd}/"));
         assert_eq!(name(0x2C), "Key 0x2C");
     }
 
     #[test]
+    fn names_in_words_are_apples() {
+        assert_eq!(words(REGION), "Shift-Command-2");
+        assert_eq!(words(0x74 | CONTROL | OPTION), "Control-Option-F5");
+        assert_eq!(words(0x25 | COMMAND), "Command-Left Arrow");
+        assert_eq!(words(0x41 | COMMAND | SHIFT | OPTION | CONTROL), "Control-Option-Shift-Command-A");
+        assert_eq!(words(0x74), "F5");
+        assert!(KEYS.iter().all(|k| words(k.0 | CONTROL | OPTION | SHIFT | COMMAND).is_ascii()), "for a terminal");
+    }
+
+    #[test]
     fn keys_are_taken_by_their_place() {
-        // ⇧2 is @ (or " on some layouts): egui has the key at its place as `physical_key`.
+        // Shift-2 is @ (or " on some layouts): egui has the key at its place as `physical_key`.
         assert_eq!(pressed(Key::Quote, Some(Key::Num2), Modifiers::SHIFT | Modifiers::MAC_CMD), Ok(REGION));
         assert_eq!(pressed(Key::Num2, None, Modifiers::SHIFT | Modifiers::MAC_CMD), Ok(REGION), "without a place, the key");
         assert_eq!(pressed(Key::F5, Some(Key::F5), Modifiers::CTRL | Modifiers::ALT), Ok(0x74 | CONTROL | OPTION));
         assert_eq!(pressed(Key::F5, Some(Key::F5), Modifiers::NONE), Ok(0x74));
         assert_eq!(pressed(Key::A, Some(Key::A), Modifiers::SHIFT), Err(refusal(0x41 | SHIFT).unwrap()));
         assert!(pressed(Key::Escape, Some(Key::Escape), Modifiers::MAC_CMD).is_err(), "Esc cancels instead");
-        // `command` is ⌘ only on a Mac, where egui sets `mac_cmd` too.
+        // `command` is Command only on a Mac, where egui sets `mac_cmd` too.
         assert_eq!(pressed(Key::A, Some(Key::A), Modifiers::CTRL), Ok(0x41 | CONTROL));
     }
 

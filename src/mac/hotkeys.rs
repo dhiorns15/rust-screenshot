@@ -132,7 +132,7 @@ fn hold(_mtm: MainThreadMarker, wanted: &[(Action, u32)]) {
                 None => Some("it isn't a key macOS has".to_owned()),
             };
             if let Some(e) = refused {
-                eprintln!("RSnip couldn't use {} for {}: {e}", keys::name(key), action.label().to_lowercase());
+                eprintln!("RSnip couldn't use {} for {}: {e}", keys::words(key), action.label().to_lowercase());
             }
         }
     });
@@ -145,7 +145,8 @@ fn hotkey(key: u32) -> Option<HotKey> {
     Some(HotKey::new(Some(modifiers), code(key & 0xFFFF)?))
 }
 
-/// The key at the place on the keyboard Windows' key code `code` is for (as `shortcuts::mac::KEYS`).
+/// The key at the place on the keyboard Windows' key code `code` is for (as
+/// `shortcuts::mac::KEYS`).
 fn code(code: u32) -> Option<Code> {
     use Code::*;
     const LETTERS: [Code; 26] = [KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ];
@@ -215,7 +216,7 @@ mod tests {
     #[test]
     fn modifiers_are_macs() {
         let hotkey = hotkey(keys::REGION).unwrap();
-        assert_eq!(hotkey, HotKey::new(Some(Modifiers::SHIFT | Modifiers::META), Code::Digit2), "⇧⌘2");
+        assert_eq!(hotkey, HotKey::new(Some(Modifiers::SHIFT | Modifiers::META), Code::Digit2), "Shift-Command-2");
         assert_eq!(super::hotkey(0x74 | CONTROL | OPTION).unwrap(), HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::F5));
         assert_eq!(super::hotkey(0x74).unwrap(), HotKey::new(None, Code::F5));
         assert_eq!(super::hotkey(0x2C | COMMAND), None);

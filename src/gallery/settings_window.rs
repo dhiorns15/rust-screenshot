@@ -199,11 +199,6 @@ impl SettingsApp {
         theme::apply(ctx, Appearance::from_setting(env.setting(Appearance::SETTING)));
         let mut fonts = egui::FontDefinitions::default();
         theme::add_icons(&mut fonts);
-        if env.mac_shortcuts {
-            // For ⇧ and the arrows in macOS's shortcuts' names, which the monospaced font has and
-            // the other doesn't.
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
-        }
         ctx.set_fonts(fonts);
         let section = Section::General;
         let home = env.host().home;
