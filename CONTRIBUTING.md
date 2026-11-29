@@ -28,6 +28,11 @@ RSnip pins its Rust version in `rust-toolchain.toml`; `rustup` picks it up autom
   The library and editor alone: `rsnip --gallery`.
 - **Linux** (library and editor only): `cargo build`, or use the same environment CI uses:
   `docker build -t rsnip-test ci`.
+- **macOS** (Apple Silicon, macOS 14 or later): the Xcode Command Line Tools
+  (`xcode-select --install`), then `cargo build`. `installer/macos/build.sh target/debug/rsnip`
+  makes RSnip.app, the disk image and the zip in `target/macos`; run RSnip from that RSnip.app, so
+  that macOS gives the permissions to it rather than to your terminal (see
+  [Building](docs/building.md#on-macos)).
 - **Installer**: Inno Setup 6, then `powershell -File installer\build.ps1`.
 - **Linux packages**: `cargo install cargo-deb cargo-generate-rpm`, `cargo build --release`, then
   `installer/linux/build-packages.sh` writes the `.deb` and `.rpm` (what goes in them, and what they
@@ -39,23 +44,24 @@ Where things are:
 | | |
 | --- | --- |
 | `src/win_main.rs`, `tray.rs`, `hook.rs`, `settings.rs` | the Windows tray app, keyboard hook and settings |
-| `src/shortcuts.rs`, `options.rs` | the capture shortcuts and on/off options both the tray app and Settings use |
+| `src/shortcuts.rs`, `options.rs` | the capture shortcuts and on/off options both the tray app and Settings use; `shortcuts/mac.rs` has the keys macOS shortcuts can have, their names, and how Settings and the menu-bar icon pass a key between them |
 | `src/capture.rs`, `overlay.rs`, `scroll.rs`, `stitch.rs`, `record.rs`, `encode.rs`, `ocr.rs`, `pin.rs` | capturing, scrolling capture, recording, OCR, pins |
 | `src/mp4.rs` | reading recordings' MP4 index, and cutting them without re-encoding (trimming, and seeking on Linux) |
-| `src/update.rs` | update checks, release candidates, and installing updates (the installer on Windows, the `.deb`/`.rpm` on Linux) |
-| `src/crash.rs` | crash reports: the panic hook, and handlers for native crashes (signals on Linux, unhandled exceptions on Windows) |
-| `src/gallery/` | the library window: `mod.rs` (window, toolbar), `library.rs`, `theme.rs`, `color.rs`, `env.rs`, `search.rs` (search by text, app and window), `words.rs` (recognised words and where they are; Tesseract's output on Linux); `background.rs` (Linux's icon in the top bar, `rsnip --tray`, which also records and takes screenshots), `portal.rs`, `recorder.rs` and `pick_area.rs` (recording on Linux: the screen-cast portal, GStreamer, and choosing an area), `screenshot.rs` (Linux's `--region`, `--full`, `--text` and `--last`: the screenshot portal, then the same picker); `player/` (playing, trimming and converting recordings in the library: GStreamer on Linux, Media Foundation on Windows, GIFs in Rust; `convert.rs` saves an MP4 as a GIF and a GIF as an MP4); the Settings window: `settings_window.rs`, and its System info report: `system_info.rs` |
+| `src/update.rs` | update checks, release candidates, and installing updates (the installer on Windows, the `.deb`/`.rpm` on Linux, RSnip.app on macOS: `update/app.rs`) |
+| `src/crash.rs` | crash reports: the panic hook, and handlers for native crashes (signals on Linux and macOS, unhandled exceptions on Windows) |
+| `src/mac/` | macOS's own services, as the Windows ones are top-level modules: the displays, Screen Recording and screenshots (`screen.rs`), window levels and the accessory apps (`app.rs`), the menu-bar icon (`tray.rs`), notifications (`notify.rs`), keyboard shortcuts (`hotkeys.rs`), Vision's text recognition (`ocr.rs`), the H.264/H.265 encoder (`encode.rs`), the microphone and sound mixing (`audio.rs`), scrolling capture (`scroll.rs`) and macOS's picker of what to record (`share_picker.rs`) |
+| `src/gallery/` | the library window: `mod.rs` (window, toolbar), `library.rs`, `theme.rs`, `color.rs`, `env.rs`, `search.rs` (search by text, app and window), `words.rs` (recognised words and where they are; Tesseract's output on Linux); `background/` (the icon in Linux's top bar or macOS's menu bar, `rsnip --tray`, which also records and takes screenshots: the loop they share in `mod.rs`, Linux's icon and recording in `tray_linux.rs` and `record_linux.rs`, macOS's in `tray_mac.rs` and `record_mac.rs`), `portal.rs` (Linux's screen-cast and screenshot portals), `recorder/` (recording: `gst.rs`, GStreamer on Linux; `sck.rs`, ScreenCaptureKit on macOS), `pick_area.rs` (choosing an area on a still of the screen, on Linux and macOS), `screenshot.rs` (`--region`, `--full`, `--text`, `--last` and `--scroll` on Linux and macOS: the screen, then the same picker); `camera/` (the camera's bubble: `gst.rs` on Linux, `mf.rs` on Windows, `avf.rs`, AVFoundation, on macOS); `player/` (playing, trimming and converting recordings in the library: GStreamer on Linux, Media Foundation on Windows, AVFoundation on macOS (`avf.rs`), GIFs in Rust; `convert.rs` saves an MP4 as a GIF and a GIF as an MP4); the Settings window: `settings_window.rs` (Settings → Shortcuts on Linux in `settings_window/linux_shortcuts.rs`, on macOS in `mac_shortcuts.rs`), and its System info report: `system_info.rs` |
 | `src/push/`, `src/http.rs`, `src/secrets.rs` | pushing to other places: the destinations and each kind's requests (`sftp.rs`, `webdav.rs`, `s3.rs`, `smb.rs`, `ftps.rs`, `discord.rs`, `slack.rs`, `immich.rs`, `photoprism.rs`, `dropbox.rs` with its PKCE sign-in in `oauth.rs`, `custom.rs` with ShareX `.sxcu` import), HTTP for them, and their passwords and keys in the system's credential store; each kind has a section in `docs/destinations.md` (how to set it up, what it needs), which a test checks |
-| `src/gallery/pushing.rs`, `auto_push.rs`, `bring_in.rs` | pushing by hand from the library, pushing new items automatically, and (Linux) bringing in the desktop's new screenshots; Settings → Push to is `settings_window/push.rs` |
+| `src/gallery/pushing.rs`, `auto_push.rs`, `bring_in.rs` | pushing by hand from the library, pushing new items automatically, and bringing in the new screenshots of the desktop's tool (Linux) or macOS's; Settings → Push to is `settings_window/push.rs` |
 | `src/gallery/doc.rs` | a screenshot's annotations, undo history and rendering |
 | `src/gallery/editor/` | the annotation canvas and tools; `copy_text.rs` is the Copy text tool |
-| `src/gallery/platform/` | what differs between Windows and Linux |
-| `installer/` | the Inno Setup script and its CI tests; `installer/linux/` has `install.sh` and the `.deb`/`.rpm` files |
+| `src/gallery/platform/` | what differs between the systems: `win.rs`, `linux.rs`, and `mac.rs` (Finder, the open panels, the LaunchAgent, Application Support, where macOS saves screenshots, and how RSnip.app is installed, for updates), with what Linux and macOS share in `unix.rs` |
+| `installer/` | the Inno Setup script and its CI tests; `installer/linux/` has `install.sh` and the `.deb`/`.rpm` files; `installer/macos/` has `build.sh`, which makes RSnip.app, the disk image and the zip, with its `Info.plist` and entitlements (`ci/test-macos-app.sh` checks them) |
 
 ## Tests
 
 Run `cargo clippy --all-targets -- -D warnings` and `cargo test` before opening a pull request; CI
-runs both on Windows and Linux and must pass. The suite has several layers:
+runs both on Windows, Linux and macOS and must pass. The suite has several layers:
 
 - **Unit and property tests** (`proptest`): random edit sequences against undo/redo, saved layers
   round-tripping, the scrolling-capture stitcher, version parsing, damaged files and settings. If a
@@ -99,9 +105,19 @@ runs both on Windows and Linux and must pass. The suite has several layers:
   (`--nocapture` shows the seed and the progress while it runs).
 - **Installer**: CI builds the installer, installs, upgrades (checking RSnip restarts) and uninstalls
   it; after each release it also updates the previous release with `rsnip --update`.
+- **macOS**: CI's `macos` job, on GitHub's Apple Silicon runner (`macos-15`), runs clippy and
+  `cargo test`, then packages the debug build with `installer/macos/build.sh` and checks the app,
+  disk image and zip with `ci/test-macos-app.sh`. The runner has no Screen Recording permission, no
+  camera and no one to answer macOS's prompts, so the tests that need the real screen, microphone,
+  camera or a person are `#[ignore]`d; run them by hand on a Mac (see
+  [Building](docs/building.md#by-hand-on-a-mac)). A few others skip themselves where the runner
+  lacks something (no H.264 encoder, the Microphone permission not given, no sound output running
+  to play through), and `ci/skipped-tests.sh` lists them in the job's summary and as warnings.
 
 Some things can only be checked by hand on Windows: the capture overlay, the keyboard hook, tray
-menus, scrolling capture, recording and pins. Say in the pull request what you tried.
+menus, scrolling capture, recording and pins. On a Mac: the area picker, the menu-bar icon and its
+menu, the capture panel, keyboard shortcuts, macOS's picker of what to record, the camera's bubble,
+and each permission prompt. Say in the pull request what you tried.
 
 ## UI changes need rendered evidence
 
