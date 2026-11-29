@@ -2046,3 +2046,151 @@ fn gnome_keeping_print_screen_too_and_shared_keys_are_flagged() {
     assert!(h.query_by_label_contains("GNOME also opens its own screenshot tool").is_none());
     assert!(h.state().env.sandboxed().gsettings.changes_to("custom0").is_empty());
 }
+
+// Settings → Shortcuts on macOS.
+
+/// The macOS page, with scrolling capture (so each action has its row, in order).
+fn mac_shortcuts(name: &str, setup: impl FnOnce(&mut Env)) -> Harness<'static, SettingsApp> {
+    let mut h = settings(name, |env| {
+        env.tray_app = false;
+        env.mac_shortcuts = true;
+        env.scroll_capture = true;
+        setup(env);
+    });
+    open(&mut h, Section::Shortcuts);
+    h
+}
+
+fn mac_table(h: &Harness<SettingsApp>) -> shortcuts::Table {
+    shortcuts::mac::load(|name| h.state().env.setting(name))
+}
+
+fn relay(h: &Harness<SettingsApp>) -> shortcuts::mac::Relay {
+    shortcuts::mac::Relay::new(h.state().env.key_relay_dir.clone())
+}
+
+fn waiting(h: &Harness<SettingsApp>) -> bool {
+    relay(h).waiting(std::time::SystemTime::now())
+}
+
+#[test]
+fn mac_shortcuts_are_recorded_here_and_all_stored() {
+    use eframe::egui::{Key, Modifiers};
+    use shortcuts::mac::{name, COMMAND, CONTROL, OPTION, REGION, SHIFT};
+    let mut h = mac_shortcuts("settings-shortcuts-mac", |_| {});
+    assert!(h.query_by_label(&name(REGION)).is_some(), "the default");
+    assert_eq!(h.get_all_by_label("None").count(), shortcuts::COUNT - 1);
+    assert!(h.query_by_label_contains("even with the library closed").is_some());
+    assert!(h.query_by_label_contains("Shift-Command-3, Shift-Command-4 and Shift-Command-5").is_some(), "macOS's own");
+    assert!(h.query_by_label_contains("isn't in the menu bar").is_none(), "it's running");
+    assert!(h.state().env.setting(Action::Region.setting()).is_none(), "nothing stored until something changes");
+
+    set_key(&mut h, Action::Full);
+    assert_eq!(note(&h).as_deref(), Some("Press the new shortcut for capture all screens (Esc cancels)."));
+    assert!(waiting(&h), "the icon hands over keys it holds");
+    // Shift only types: it waits for another.
+    press(&mut h, Key::A, Some(Key::A), Modifiers::SHIFT);
+    assert!(note(&h).is_some_and(|n| n.contains("typing")));
+    assert!(h.query_by_label("Press the keys…").is_some(), "still waiting");
+    press(&mut h, Key::F, Some(Key::F), Modifiers::MAC_CMD | Modifiers::ALT);
+    assert!(h.query_by_label("Press the keys…").is_none());
+    assert!(!waiting(&h), "done waiting");
+    let full = 0x46 | OPTION | COMMAND;
+    assert!(h.query_by_label(&name(full)).is_some());
+    assert_eq!(note(&h), Some(format!("{} now runs capture all screens.", name(full))));
+    assert_eq!(mac_table(&h), [REGION, full, 0, 0, 0, 0]);
+    for action in Action::ALL {
+        assert!(h.state().env.setting(action.setting()).is_some(), "{action:?} stored, so the default doesn't come back");
+    }
+
+    // The region's key, pressed where Shift makes 2 an @, goes to recording.
+    set_key(&mut h, Action::Record);
+    press(&mut h, Key::Quote, Some(Key::Num2), Modifiers::SHIFT | Modifiers::MAC_CMD);
+    assert_eq!(mac_table(&h), [0, full, 0, 0, REGION, 0]);
+    assert_eq!(note(&h), Some(format!("{} now runs record screen area, instead of capture region.", name(REGION))));
+
+    // A function key alone will do.
+    set_key(&mut h, Action::Text);
+    press(&mut h, Key::F5, Some(Key::F5), Modifiers::NONE);
+    set_key(&mut h, Action::Last);
+    press(&mut h, Key::ArrowLeft, Some(Key::ArrowLeft), Modifiers::CTRL | Modifiers::SHIFT);
+    assert_eq!(mac_table(&h), [0, full, 0x25 | CONTROL | SHIFT, 0, REGION, 0x74]);
+    assert!(h.query_by_label(&name(0x25 | CONTROL | SHIFT)).is_some() && h.query_by_label("F5").is_some());
+
+    // Esc cancels, leaving it as it was.
+    set_key(&mut h, Action::Last);
+    press(&mut h, Key::Escape, Some(Key::Escape), Modifiers::NONE);
+    assert!(h.query_by_label("Press the keys…").is_none());
+    assert_eq!(note(&h), None);
+    assert!(!waiting(&h));
+    assert_eq!(mac_table(&h)[Action::Last.index()], 0x25 | CONTROL | SHIFT);
+
+    h.get_all_by_label("Clear").nth(Action::Record.index()).unwrap().click();
+    settle(&mut h);
+    assert_eq!(mac_table(&h), [0, full, 0x25 | CONTROL | SHIFT, 0, 0, 0x74]);
+    assert_eq!(note(&h).as_deref(), Some("Record screen area has no shortcut now."));
+    for action in [Action::Full, Action::Last, Action::Text] {
+        h.get_all_by_label("Clear").nth(action.index()).unwrap().click();
+        settle(&mut h);
+    }
+    assert_eq!(mac_table(&h), [0; shortcuts::COUNT], "all cleared, and the default stays away");
+}
+
+#[test]
+fn a_key_thats_already_a_shortcut_comes_from_the_menu_bar_icon() {
+    let mut h = mac_shortcuts("settings-shortcuts-mac-relay", |_| {});
+    set_key(&mut h, Action::Full);
+    // Shift-Command-2 is the region's, so macOS gives it to the icon, which hands it over (see `tray_mac`).
+    assert!(relay(&h).hand_over(shortcuts::mac::REGION, std::time::SystemTime::now()));
+    settle(&mut h);
+    assert_eq!(mac_table(&h), [0, shortcuts::mac::REGION, 0, 0, 0, 0]);
+    assert_eq!(note(&h), Some(format!("{} now runs capture all screens, instead of capture region.", shortcuts::mac::name(shortcuts::mac::REGION))));
+    assert_eq!(relay(&h).take(), None, "taken");
+
+    // Cancelling, or going to another section, stops the icon handing keys over.
+    set_key(&mut h, Action::Text);
+    assert!(waiting(&h));
+    click(&mut h, "Cancel");
+    assert!(!waiting(&h));
+    set_key(&mut h, Action::Text);
+    open(&mut h, Section::General);
+    assert!(!waiting(&h));
+}
+
+#[test]
+fn mac_shortcuts_say_when_the_icon_isnt_running_and_leave_out_scrolling_without_it() {
+    let mut h = mac_shortcuts("settings-shortcuts-mac-stopped", |env| {
+        env.scroll_capture = false;
+        env.sandboxed().tray_running = false;
+    });
+    assert!(h.query_by_label("Scrolling capture").is_none());
+    assert!(h.query_by_label("Capture text (OCR)").is_some());
+    assert!(h.query_by_label_contains("isn't in the menu bar").is_some());
+    h.get_by_label_contains("Start RSnip").click();
+    settle(&mut h);
+    assert_eq!(h.state().env.sandboxed().trays_started, 1);
+}
+
+#[test]
+fn every_mac_shortcuts_name_shows_in_the_settings_fonts() {
+    use eframe::egui::FontId;
+    use shortcuts::mac::{refusal, COMMAND, CONTROL, OPTION, SHIFT};
+    let h = mac_shortcuts("settings-shortcuts-mac-fonts", |_| {});
+    // In key caps (monospaced), and in the note above them.
+    let mut text: String = shortcuts::mac::KEYS.iter().map(|k| shortcuts::mac::name(k.0 | CONTROL | OPTION | SHIFT | COMMAND)).collect();
+    text.extend([refusal(0x41).unwrap(), refusal(0x41 | SHIFT).unwrap()]);
+    for font in [FontId::monospace(14.0), FontId::proportional(14.0)] {
+        let missing: Vec<char> = text.chars().filter(|&c| !h.ctx.fonts_mut(|f| f.has_glyph(&font, c))).collect();
+        assert!(missing.is_empty(), "{:?} lacks {missing:?}", font.family);
+    }
+}
+
+#[test]
+fn mac_shared_keys_are_flagged() {
+    let h = mac_shortcuts("settings-shortcuts-mac-shared", |env| {
+        // Edited by hand.
+        env.set_setting(Action::Region.setting(), shortcuts::mac::REGION);
+        env.set_setting(Action::Text.setting(), shortcuts::mac::REGION);
+    });
+    assert!(h.query_by_label(&format!("{} is set for both Capture region and capture text (ocr); only one of them will run.", shortcuts::mac::name(shortcuts::mac::REGION))).is_some());
+}

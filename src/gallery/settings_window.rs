@@ -2,7 +2,8 @@
 //!
 //! It reads and writes the same settings as the tray app and tells the running tray app to apply
 //! them. On Windows, shortcuts are recorded by the tray app (its keyboard hook sees keys like Print
-//! Screen before anything else); on Linux, here, into GNOME's settings (see `linux_shortcuts`).
+//! Screen before anything else); on Linux, here, into GNOME's settings (see `linux_shortcuts`);
+//! on macOS, here, into RSnip's own, for the menu-bar icon (see `mac_shortcuts`).
 //! Settings are re-read every half second, so changes made elsewhere show up.
 
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use crate::update::Release;
 
 mod descriptions;
 mod linux_shortcuts;
+mod mac_shortcuts;
 mod push;
 mod watermark;
 
@@ -180,6 +182,8 @@ pub struct SettingsApp {
     describe: descriptions::DescribeState,
     /// RSnip's shortcuts in GNOME's settings (Linux).
     gnome: linux_shortcuts::GnomeShortcuts,
+    /// The shortcut being recorded (macOS).
+    mac_keys: mac_shortcuts::MacShortcuts,
     watermarking: watermark::WatermarkState,
 }
 
@@ -198,7 +202,7 @@ impl SettingsApp {
         ctx.set_fonts(fonts);
         let section = Section::General;
         let home = env.host().home;
-        SettingsApp { env, section, update: UpdateCheck::Idle, note: None, gpu: None, report: None, crash: None, checking_recording: None, recording_support: None, sound_devices: Default::default(), home, picking: None, left_behind: None, counted: None, moving: None, old: None, installing: Installing::Idle, restart_tray: false, push: Default::default(), describe: Default::default(), gnome: Default::default(), watermarking: Default::default() }
+        SettingsApp { env, section, update: UpdateCheck::Idle, note: None, gpu: None, report: None, crash: None, checking_recording: None, recording_support: None, sound_devices: Default::default(), home, picking: None, left_behind: None, counted: None, moving: None, old: None, installing: Installing::Idle, restart_tray: false, push: Default::default(), describe: Default::default(), gnome: Default::default(), mac_keys: Default::default(), watermarking: Default::default() }
     }
 
     pub fn sections(&self) -> Vec<Section> {
@@ -236,6 +240,7 @@ impl SettingsApp {
         self.report = None;
         self.sound_devices = Default::default();
         self.gnome.reopen();
+        self.stop_recording_key();
     }
 
     /// Goes to the section a launch asked for (see `asked`); Updates checks for one too, unless
@@ -276,6 +281,7 @@ impl SettingsApp {
             Section::General => self.general(ui),
             Section::Capture => self.capture(ui),
             Section::Shortcuts if self.env.tray_app => self.shortcuts(ui),
+            Section::Shortcuts if self.env.mac_shortcuts => self.mac_shortcuts(ui),
             Section::Shortcuts => self.linux_shortcuts(ui),
             Section::Recording => self.recording(ui),
             Section::Library => self.library(ui),

@@ -609,6 +609,14 @@ pub fn setting(name: &str) -> Option<u32> {
     number(&settings(), name)
 }
 
+/// The number settings as they are now, read once, for looking up several (the menu-bar icon's
+/// shortcuts, twice a second).
+#[cfg(target_os = "macos")]
+pub fn settings_now() -> impl Fn(&str) -> Option<u32> {
+    let all = settings();
+    move |name| number(&all, name)
+}
+
 pub fn set_setting(name: &str, value: u32) {
     change_settings(|all| {
         all.insert(name.to_owned(), value.into());

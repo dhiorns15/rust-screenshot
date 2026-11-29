@@ -87,8 +87,8 @@ pub fn beside_app(work: impl FnOnce() + Send + 'static) -> bool {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
     APP.store(RUNNING, Ordering::Relaxed);
-    // P11: the global shortcuts are registered here, on the main thread, before the loop; their
-    // presses arrive as AppKit events in it. P10: the system's picker of what to record
+    // RSnip's shortcuts are registered on this thread through `on_main` (see `hotkeys`), and their
+    // presses come in among the events below. P10: the system's picker of what to record
     // (`SCContentSharingPicker`) is shown from the background thread through `on_main`.
     let worker = std::thread::Builder::new().name("background".into()).spawn(work).expect("a thread for RSnip in the background");
     // Events as they come, and what's put on the main queue; every quarter of a second it looks
