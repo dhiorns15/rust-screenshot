@@ -40,9 +40,10 @@ from the command line, a shortcut or its icon, with a few things Windows-only (s
 - **Updates** itself when you want it to: it says when a new version is out, and an installed copy
   can download, check and install it. [Settings](docs/settings.md)
 - **Windows, Linux and macOS**: Windows has everything; Linux has the library and editor,
-  screenshots and recording, and scrolling capture on X11; macOS has the same, scrolling capture
-  and pausing a recording included, from an icon in the menu bar. Pinning and dragging files out
-  are Windows-only, and Linux can't pause a recording. [RSnip on Linux](docs/linux.md), [RSnip on macOS](docs/macos.md)
+  screenshots and recording, and scrolling capture on X11; macOS has all that too, from an icon in
+  the menu bar, with pinning, dragging files out and pausing an MP4 recording as well, and lists,
+  plays and trims macOS's own `.mov` screen recordings. Linux has no pinning or dragging files out,
+  and can't pause a recording. [RSnip on Linux](docs/linux.md), [RSnip on macOS](docs/macos.md)
 
 ## Download
 

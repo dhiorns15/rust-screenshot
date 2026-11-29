@@ -49,12 +49,13 @@ On macOS (see [RSnip on macOS](macos.md) for what each does there):
 
 ```
 rsnip [file]           open the library, optionally with a file selected
-rsnip --region         pick an area of the display under the pointer and capture it
+rsnip --region         pick an area, or click a window, on any display and capture it
 rsnip --full           capture all displays, as one image
 rsnip --delay N        pick an area to capture in N seconds
 rsnip --text           select an area and copy the text in it, or the QR code in it
 rsnip --last           capture the same area as last time
 rsnip --scroll         drag over what scrolls, scroll it and capture its whole length
+rsnip --pin <file>     pin an image on top of other windows
 rsnip --gallery [file] open the library, optionally with a file selected
 rsnip --update         check for a newer version and install it over RSnip.app
 rsnip --settings       open the Settings window
