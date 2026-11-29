@@ -473,8 +473,11 @@ page. **Done when:** an older local bundle updates itself from a test release.
   across them (Esc, Return and M on the other display), and an area picked on the second one.
   Sentences for the documents: `docs/macos.md` (the picker is on every display; click a window;
   the magnifier and M), and the overlay no longer under "Not on macOS yet".
-- **Extras:** E1 to E5 are in. E6 waits for a certificate. Left: the documents pass for the
-  extras, then the hands-on pass.
+- **Extras:** E1 to E5 are in, and so is their documents pass (`macos/extras-docs`: `README.md`
+  and `docs/` say what macOS now does, the builders' sentences above among them). The pass found
+  that the magnifier's setting had no switch on macOS: Settings → Capture now has *Show the
+  magnifier* and the capture panel *Magnifier* there (`platform::MAGNIFIER`, as `platform::PIN`),
+  seen on the real screen. E6 waits for a certificate. Left: the hands-on pass.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
 
