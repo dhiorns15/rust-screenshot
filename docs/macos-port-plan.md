@@ -310,7 +310,23 @@ page. **Done when:** an older local bundle updates itself from a test release.
   button that never came up, so `--tray-quit` did everything but end the process. The process
   now ends 3 s after its work is done if the main thread hasn't noticed (`leave_if_stuck`).
   Checked: a normal start and quit still take about a second. The hang itself wasn't reproduced.
-- **P10:** building on `macos/p10-recording` from integration at `521e7c2`; then P14.
+- **P10:** built, reviewed (no fix round needed), branch `macos/p10-recording` pushed and merged
+  into integration; pull request after the merges. `record_mac::begin`: Screen Recording asked
+  for, then RSnip's area picker on the pointer's display or macOS's picker
+  (`mac/share_picker.rs`, shown through `on_main`, 5 minutes to pick), then the microphone asked
+  for if Settings wants it (a minute to answer), then `recorder::start`; the camera's bubble is
+  handed to the recording (`Recording::with_camera`) and its note ends up in the notification.
+  A bubble that closes by itself doesn't end the recording (as on Linux). Settings and the
+  capture panel show only the switch for the Mac's sound. **Nothing of P10 has run on a real
+  screen: the Mac was locked for the whole session.** To do at the Mac: the ignored tests in
+  `record_mac`, `share_picker` and `sck`; `rsnip --record` and `--record-screen` with and without
+  the icon running, and again to stop; the picker for a window; where the camera's bubble lands
+  on a Retina display and on a second display. Unproven in particular: that the picker's window
+  comes to the front for an accessory app, and what `contentRect` holds for a picked display
+  before macOS 15.2 (`Source::picked_display` accepts either reading).
+- **Integration after P10:** clippy clean, 734 tests pass, Linux and Windows lint clean.
+- **P14:** the documents are being written on `macos/p14-docs`; the end-to-end pass waits for the
+  owner at the unlocked Mac.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
 

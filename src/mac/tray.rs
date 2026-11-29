@@ -93,8 +93,8 @@ pub fn beside_app(work: impl FnOnce() + Send + 'static) -> bool {
     app.finishLaunching();
     APP.store(RUNNING, Ordering::Relaxed);
     // RSnip's shortcuts are registered on this thread through `on_main` (see `hotkeys`), and their
-    // presses come in among the events below. P10: the system's picker of what to record
-    // (`SCContentSharingPicker`) is shown from the background thread through `on_main`.
+    // presses come in among the events below. The system's picker of what to record is shown from
+    // the background thread the same way (see `share_picker`).
     let work = move || {
         work();
         leave_if_stuck();
