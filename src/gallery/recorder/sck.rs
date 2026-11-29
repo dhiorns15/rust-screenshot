@@ -37,7 +37,7 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCDisplay, SCFrameStatus, SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
+    SCContentFilter, SCFrameStatus, SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 
 use super::super::camera::Bubble;
@@ -120,7 +120,7 @@ impl Source {
         // display's id is a getter; `contentRect` is macOS 14's.
         unsafe {
             if self.filter.respondsToSelector(objc2::sel!(includedDisplays)) {
-                let named: Retained<NSArray<SCDisplay>> = msg_send![&*self.filter, includedDisplays];
+                let named = self.filter.includedDisplays();
                 if let Some(id) = named.firstObject().map(|d| d.displayID()) {
                     return displays.iter().find(|d| d.id == id).copied();
                 }
