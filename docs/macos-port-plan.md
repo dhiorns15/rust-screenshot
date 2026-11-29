@@ -478,6 +478,16 @@ page. **Done when:** an older local bundle updates itself from a test release.
   that the magnifier's setting had no switch on macOS: Settings → Capture now has *Show the
   magnifier* and the capture panel *Magnifier* there (`platform::MAGNIFIER`, as `platform::PIN`),
   seen on the real screen. E6 waits for a certificate. Left: the hands-on pass.
+- **A crash on the hosted Mac, seen once, cause not found:** on 02737c7 the macOS job's
+  `cargo test` died with SIGSEGV (run 46245255003, first attempt) and named no test. By the order
+  tests run in, it was during `gallery::player::avf::tests` (`a_cut_keeps_the_sound_in_step`,
+  `fits_frames_into_the_size_asked_for`, `plays_every_frame_in_order` or `plays_in_the_library`
+  were under way; `keeps_the_sound_in_step` had just finished). Nothing in that push touches the
+  player. Rerunning the job passed, and on this Mac the player's tests passed 25 times alone and
+  10 times with their neighbours (`gallery::pl`). If it comes back: it may be a real fault in
+  `player/avf.rs` (a decoder or the audio engine torn down while a callback runs), so look there
+  before calling it the runner's. The crash reports on this Mac named
+  `crash::tests::crash_child` are that test's own, made on purpose.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
 
