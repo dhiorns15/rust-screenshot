@@ -291,8 +291,26 @@ page. **Done when:** an older local bundle updates itself from a test release.
   (`player::avf::caught`). Adds objc2's `exception` feature (one small crate,
   `objc2-exception-helper`). Other packages that drive `AVAudioEngine` or AppKit off the main
   thread can use the same `objc2::exception::catch`.
-- **P11:** building on `macos/p11-hotkeys` from integration at `ae4c383`.
-- **P10:** next, from integration once P9 is in; then P14.
+- **P11:** built, one round of fixes, reviewed, branch `macos/p11-hotkeys` pushed and merged into
+  integration; pull request after the merges. Shortcuts are stored as Windows' are (the Win bit
+  is Command), default Shift-Command-2 for a region; the menu-bar icon holds them
+  (`mac/hotkeys.rs`) and re-reads the settings twice a second; Settings records them
+  (`settings_window/mac_shortcuts.rs`, chosen by `Env::mac_shortcuts`), and a key that is already
+  a shortcut is handed from the icon to the window through two files in the runtime folder
+  (`shortcuts::mac::Relay`). Modifiers and arrows in key caps are drawn with the bundled icon
+  font (egui's fonts have no ⌃ or ⌥); `shortcuts::mac::words` gives "Shift-Command-2" for
+  terminals. Checked without a person: registration, live re-registration after the settings
+  file changes, a refused key reported on stderr. **Not checked (the screen was locked):** a key
+  press starting a capture, a rebind taking effect from the Settings window, a key handed over
+  to it. Known limits for the docs: keys are taken by their place on the keyboard, so on a
+  non-US layout the name shown is the US one; keys the Settings window itself uses (Command-Q)
+  can't be recorded.
+- **P8 fix (`6284c78` on `macos/p8-menu-bar`, merged into integration):** the icon left running
+  from the first session was found hung: AppKit held the main thread following a right mouse
+  button that never came up, so `--tray-quit` did everything but end the process. The process
+  now ends 3 s after its work is done if the main thread hasn't noticed (`leave_if_stuck`).
+  Checked: a normal start and quit still take about a second. The hang itself wasn't reproduced.
+- **P10:** building on `macos/p10-recording` from integration at `521e7c2`; then P14.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
 
