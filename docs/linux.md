@@ -4,16 +4,16 @@
 
 The library and editor also run on Linux (X11 or Wayland), and take screenshots and record the
 screen. RSnip keeps them in its folder, `~/RSnip` unless you choose another in Settings → Library &
-editor, and annotates what's there. The desktop's own screenshot tool (or Flameshot,
-`grim`/`slurp`, …) still works: it keeps saving to the Pictures folder's `Screenshots`, so RSnip
-moves each new screenshot from there into its folder as it's taken (*Bring in the desktop's
-screenshots*, in the same place; the background icon or the library does it). Reading the text in screenshots (to copy it, or
-to search by it) uses [Tesseract](https://github.com/tesseract-ocr/tesseract) when it's installed
-(`tesseract-ocr` on Debian and Ubuntu; the installer's check recommends it). Copying as files
-(screenshots, recordings, several from the library) works as on Windows, to paste into a folder,
-chat or email; pinning and dragging files out are only on Windows and macOS. Pasting a picture into the library
-with Ctrl+V works everywhere, but dropping picture files on it works only in an X11 session: the
-window toolkit RSnip uses doesn't receive dropped files on Wayland yet.
+editor, and annotates what's there. The desktop's own screenshot tool (or Flameshot, `grim`/`slurp`,
+…) still works: it keeps saving to the Pictures folder's `Screenshots`, so RSnip moves each new
+screenshot from there into its folder as it's taken (*Bring in the desktop's screenshots*, in the
+same place; the background icon or the library does it). Reading the text in screenshots (to copy
+it, or to search by it) uses [Tesseract](https://github.com/tesseract-ocr/tesseract) when it's
+installed (`tesseract-ocr` on Debian and Ubuntu; the installer's check recommends it). Copying as
+files (screenshots, recordings, several from the library) works as on Windows, to paste into a
+folder, chat or email; pinning and dragging files out are only on Windows and macOS. Pasting a
+picture into the library with Ctrl+V works everywhere, but dropping picture files on it works only
+in an X11 session: the window toolkit RSnip uses doesn't receive dropped files on Wayland yet.
 
 To build it yourself instead, see [Building](building.md#on-linux).
 

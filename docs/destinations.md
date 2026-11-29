@@ -144,9 +144,10 @@ A folder on a Windows share, a Samba server or a NAS.
   and password, or none.
 - **Signs in:** on Windows, with Windows' own file sharing: as you are signed in to Windows when no
   user is given, else as that user until you sign out. On Linux, with Samba's `smbclient` (the
-  `smbclient` package; `samba-client` on Fedora and openSUSE), as a guest when no user is given. On macOS, the same, but a Mac doesn't come with `smbclient`:
-  install Homebrew's `samba` package (`brew install samba`), and RSnip finds it in Homebrew's
-  folder even when it was started at sign-in.
+  `smbclient` package; `samba-client` on Fedora and openSUSE), as a guest when no user is given. On
+  macOS, the same, but a Mac doesn't come with `smbclient`: install Homebrew's `samba` package
+  (`brew install samba`), and RSnip finds it in Homebrew's folder even when it was started at
+  sign-in.
 - **Needs:** that user may write to the share (share and folder permissions both: *Change* or
   *Full control*), and make the folder if it isn't there.
 - **Test:** connects and looks for the folder, changing nothing.
