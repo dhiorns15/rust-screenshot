@@ -457,10 +457,24 @@ page. **Done when:** an older local bundle updates itself from a test release.
     limit of macOS (README, `docs/macos.md`'s "Not on macOS yet"), it no longer is. Also owed
     from the follow-up pass: SMB on a Mac in `docs/destinations.md` (Homebrew's `samba`), and the
     Windows-only rows of `docs/settings.md`'s General section.
-- **E3 overlay:** being built on `macos/e3-overlay` (the builder was stopped once and resumed).
-- **Extras, being built** (one builder each, from integration, sharing finished worktrees' build
-  folders through a `target` symlink as the disk is nearly full): E3 overlay on `macos/e3-overlay`, the last. E6 waits for a certificate. Builders
-  from E5 on don't edit the documents: one documents pass at the end.
+- **E3 overlay: merged** (`macos/e3-overlay`, read in the main session). Every display is frozen
+  at once (`mac::screen::freeze`, with the windows the window server lists, no names read) and
+  the picker opens a window over each (`pick_area::Request`: `--frame` for each display after
+  the first, `--windows <file>`, `--magnifier`; the answer ends with the frame's number when
+  there's more than one). The reckoning is in `gallery/picking.rs`, built and tested on every
+  system. A click takes the window under the pointer (bare desktop: the whole screen), a drag
+  the pixels dragged over (both ends included, as on Windows), Return the screen the pointer is
+  on, M shows or hides the magnifier (Settings' Show magnifier, on by default). Recording an
+  area and the scrolling capture pick on any display the same way. Tried on the real screen
+  (one display, a throwaway home folder, synthetic input): hovering outlines the window in
+  front, the magnifier follows and flips at the corner, a click gave the window's 3044 × 1844,
+  a 200 × 150 point drag 401 × 301 pixels, Return the whole 3274 × 2048, Esc nothing. For a
+  person with a second display: the picker on both at once, the keyboard following the pointer
+  across them (Esc, Return and M on the other display), and an area picked on the second one.
+  Sentences for the documents: `docs/macos.md` (the picker is on every display; click a window;
+  the magnifier and M), and the overlay no longer under "Not on macOS yet".
+- **Extras:** E1 to E5 are in. E6 waits for a certificate. Left: the documents pass for the
+  extras, then the hands-on pass.
 - **Stand-ins to remove:** code comments name the package that fills each stub ("P4", "P8"…); each
   package deletes its own markers and any `allow(dead_code)` put there for it.
 
