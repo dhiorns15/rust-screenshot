@@ -1,7 +1,7 @@
 //! Shortcuts on macOS, as far as every system can build and test them: the keys Settings →
 //! Shortcuts can record, what they're called, and how the Settings window and the menu-bar icon
-//! pass a key between them while one is being recorded (see `Relay`). Registering them with macOS
-//! is `mac::hotkeys`'s.
+//! pass a key between them while one is being recorded, and which keys macOS refused the icon
+//! (see `Relay`). Registering them with macOS is `mac::hotkeys`'s.
 //!
 //! They're stored as Windows' are (see `shortcuts`), with Windows' key codes, and Win meaning
 //! Command, Ctrl Control and Alt Option.
@@ -201,6 +201,9 @@ pub const WAITING: Duration = Duration::from_secs(3);
 /// gives such a key to the menu-bar icon, which holds it, and never to the window. So the window
 /// keeps saying it's waiting (`wait`), and the icon, while it is (`waiting`), hands the key over
 /// in a file (`hand_over`) instead of doing what it's for, for the window to take (`take`).
+///
+/// The icon also says there which shortcuts macOS wouldn't let it hold (`set_refused`), as
+/// nothing else would show it, for the window to warn of (`refused`).
 pub struct Relay {
     dir: PathBuf,
 }
@@ -237,6 +240,18 @@ impl Relay {
         let _ = std::fs::remove_file(self.pressed_file());
         key.trim().parse().ok()
     }
+
+    /// Where the icon says which shortcuts macOS refused: one key a line, as stored.
+    fn refused_file(&self) -> PathBuf {
+        self.dir.join("shortcuts-refused")
+    }
+
+    /// The shortcuts macOS refused the icon when it last held them (another app has the key, say),
+    /// for the window to warn of: none if the icon held them all, or has let them go.
+    pub fn refused(&self) -> Vec<u32> {
+        let said = std::fs::read_to_string(self.refused_file()).unwrap_or_default();
+        said.lines().filter_map(|line| line.trim().parse().ok()).collect()
+    }
 }
 
 /// The menu-bar icon's side, which only macOS has.
@@ -256,6 +271,19 @@ impl Relay {
         // Whole or not at all, as the window may look at any moment.
         let part = self.dir.join("shortcut-pressed.part");
         std::fs::write(&part, key.to_string()).and_then(|_| std::fs::rename(&part, self.pressed_file())).is_ok()
+    }
+
+    /// Says macOS refused the icon `keys` as it held the shortcuts just now: written each time it
+    /// holds them, and with none (no file) when it held them all or let them go.
+    pub fn set_refused(&self, keys: &[u32]) {
+        if keys.is_empty() {
+            let _ = std::fs::remove_file(self.refused_file());
+            return;
+        }
+        // Whole or not at all, as the window may look at any moment.
+        let part = self.dir.join("shortcuts-refused.part");
+        let said: String = keys.iter().map(|key| format!("{key}\n")).collect();
+        let _ = std::fs::write(&part, said).and_then(|_| std::fs::rename(&part, self.refused_file()));
     }
 }
 
@@ -385,6 +413,27 @@ mod tests {
         relay.stop();
         assert_eq!(relay.take(), None, "stopping drops what wasn't taken");
         assert!(!relay.waiting(now));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_icon_says_which_shortcuts_macos_refused_until_it_holds_them_all() {
+        let dir = std::env::temp_dir().join(format!("rsnip-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let relay = Relay::new(dir.clone());
+        relay.set_refused(&[]);
+        assert!(relay.refused().is_empty(), "no icon has said anything");
+        let full = 0x46 | OPTION | COMMAND;
+        relay.set_refused(&[REGION, full]);
+        assert_eq!(relay.refused(), [REGION, full]);
+        assert!(!dir.join("shortcuts-refused.part").exists(), "written whole");
+        relay.set_refused(&[full]);
+        assert_eq!(relay.refused(), [full], "each time it holds them, afresh");
+        relay.set_refused(&[]);
+        assert!(relay.refused().is_empty(), "all held, or let go");
+        assert!(!dir.join("shortcuts-refused").exists());
+        std::fs::write(dir.join("shortcuts-refused"), "junk\n42\n").unwrap();
+        assert_eq!(relay.refused(), [42], "a line it can't read is none");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

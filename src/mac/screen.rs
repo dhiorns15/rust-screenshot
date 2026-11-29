@@ -15,7 +15,7 @@ use objc2::rc::Retained;
 use objc2::AnyThread as _;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapInfo, CGDataProvider, CGDirectDisplayID, CGDisplayMode, CGEvent, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGImageComponentInfo};
-use objc2_foundation::{NSArray, NSError};
+use objc2_foundation::{NSArray, NSError, NSProcessInfo};
 use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration};
 
 use image::math::Rect as Area;
@@ -23,8 +23,34 @@ use image::math::Rect as Area;
 /// How long ScreenCaptureKit is waited for, for the displays and for each screenshot.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// What users are told to do when the Screen Recording permission is missing.
-pub const ALLOW: &str = "Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > Screen & System Audio Recording.";
+/// What users are told to do when the Screen Recording permission is missing. It writes itself out
+/// (`{ALLOW}` in a `format!`) rather than being a fixed string, because the pane it names isn't
+/// called the same on every macOS RSnip runs on: see `pane`.
+pub const ALLOW: Allow = Allow;
+
+/// The sentence `ALLOW` writes: where in System Settings RSnip is allowed to record the screen.
+pub struct Allow;
+
+impl std::fmt::Display for Allow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Allow RSnip, or the app it was started from, under System Settings > Privacy & Security > {}.", pane())
+    }
+}
+
+/// The name of the Screen Recording pane of System Settings, as the macOS RSnip runs on has it.
+pub fn pane() -> &'static str {
+    pane_on(NSProcessInfo::processInfo().operatingSystemVersion().majorVersion)
+}
+
+/// The pane's name on macOS `major`: "Screen Recording" on macOS 14, "Screen & System Audio
+/// Recording" from macOS 15, which put recording other apps' sound in the same pane.
+fn pane_on(major: isize) -> &'static str {
+    if major >= 15 {
+        "Screen & System Audio Recording"
+    } else {
+        "Screen Recording"
+    }
+}
 
 /// The address of that pane of System Settings.
 const SETTINGS_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
@@ -159,7 +185,7 @@ pub fn refused() -> String {
     format!("macOS didn't let RSnip see the screen. {ALLOW}")
 }
 
-/// Opens the Screen & System Audio Recording pane of System Settings.
+/// Opens the Screen Recording pane of System Settings (named as `pane` says).
 pub fn open_settings() {
     let _ = std::process::Command::new("open").arg(SETTINGS_PANE).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
@@ -484,8 +510,16 @@ mod tests {
     fn says_how_to_allow_screen_recording() {
         let said = refused();
         assert!(said.starts_with("macOS didn't let RSnip see the screen. Allow RSnip, or the app it was started from,"), "{said}");
-        assert!(said.ends_with("under System Settings > Privacy & Security > Screen & System Audio Recording."), "{said}");
+        assert!(said.ends_with(&format!("under System Settings > Privacy & Security > {}.", pane())), "{said}");
         assert!(SETTINGS_PANE.ends_with("Privacy_ScreenCapture"));
+    }
+
+    #[test]
+    fn names_the_pane_as_each_macos_has_it() {
+        assert_eq!(pane_on(14), "Screen Recording");
+        assert_eq!(pane_on(15), "Screen & System Audio Recording");
+        assert_eq!(pane_on(26), "Screen & System Audio Recording", "and after");
+        assert!(["Screen Recording", "Screen & System Audio Recording"].contains(&pane()), "this Mac's");
     }
 
     /// Needs a screen, and leave to record it.

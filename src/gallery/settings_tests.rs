@@ -2189,6 +2189,41 @@ fn mac_shortcuts_say_when_the_icon_isnt_running_and_leave_out_scrolling_without_
 }
 
 #[test]
+fn mac_shortcuts_warn_of_keys_macos_refused_the_icon() {
+    use eframe::egui::{Key, Modifiers};
+    use shortcuts::mac::{name, COMMAND, OPTION, REGION};
+    let mut h = mac_shortcuts("settings-shortcuts-mac-refused", |_| {});
+    let taken = |key| format!("{} is taken by another app or by macOS, so it doesn't run", name(key));
+    assert!(h.query_by_label_contains("is taken by another app").is_none(), "the icon held them all");
+
+    // Another app has Shift-Command-2; Option-Command-F was refused too, but isn't stored now.
+    let full = 0x46 | OPTION | COMMAND;
+    relay(&h).set_refused(&[REGION, full]);
+    settle(&mut h);
+    assert!(h.query_by_label(&format!("{} capture region: give it another key.", taken(REGION))).is_some());
+    assert!(h.query_by_label_contains(&taken(full)).is_none(), "a key no longer stored");
+
+    // Set for capture all screens, it's warned of there too, until the icon holds it.
+    set_key(&mut h, Action::Full);
+    press(&mut h, Key::F, Some(Key::F), Modifiers::MAC_CMD | Modifiers::ALT);
+    assert!(h.query_by_label(&format!("{} capture all screens: give it another key.", taken(full))).is_some());
+    relay(&h).set_refused(&[REGION]);
+    settle(&mut h);
+    assert!(h.query_by_label_contains(&taken(full)).is_none());
+    assert!(h.query_by_label_contains(&taken(REGION)).is_some());
+
+    // Without the icon, nothing it said lingers: the page says it isn't running instead.
+    h.state().env.sandboxed().tray_running = false;
+    settle(&mut h);
+    assert!(h.query_by_label_contains("is taken by another app").is_none());
+    assert!(h.query_by_label_contains("isn't in the menu bar").is_some());
+    h.state().env.sandboxed().tray_running = true;
+    relay(&h).set_refused(&[]);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("is taken by another app").is_none(), "it holds them all now");
+}
+
+#[test]
 fn every_mac_shortcuts_name_shows_in_the_settings_fonts() {
     use eframe::egui::FontId;
     use shortcuts::mac::{refusal, COMMAND, CONTROL, OPTION, SHIFT};
