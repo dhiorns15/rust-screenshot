@@ -24,7 +24,7 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_av_foundation::{
-    AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor, AVAssetWriterStatus, AVFileTypeMPEG4, AVMediaTypeAudio, AVMediaTypeVideo, AVVideoAllowFrameReorderingKey,
+    AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor, AVAssetWriterStatus, AVFileType, AVFileTypeMPEG4, AVMediaTypeAudio, AVMediaTypeVideo, AVVideoAllowFrameReorderingKey,
     AVVideoAverageBitRateKey, AVVideoCodecKey, AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoColorPrimariesKey, AVVideoColorPrimaries_ITU_R_709_2, AVVideoColorPropertiesKey,
     AVVideoCompressionPropertiesKey, AVVideoExpectedSourceFrameRateKey, AVVideoHeightKey, AVVideoMaxKeyFrameIntervalDurationKey, AVVideoMaxKeyFrameIntervalKey, AVVideoProfileLevelH264HighAutoLevel,
     AVVideoProfileLevelKey, AVVideoTransferFunctionKey, AVVideoTransferFunction_ITU_R_709_2, AVVideoWidthKey, AVVideoYCbCrMatrixKey, AVVideoYCbCrMatrix_ITU_R_709_2,
@@ -67,6 +67,17 @@ pub enum Pace {
     /// takes no more of one until it has that second of the other, so what it isn't ready for is
     /// held here (up to `MAX_PENDING` of each) until it is, or until `finish`.
     Offline,
+}
+
+/// What `Mp4::new` makes of `path`: an MP4. In the tests, a path ending in `.mov` gets a QuickTime
+/// movie instead, as macOS's own screen recordings are.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn file_type(path: &Path) -> &'static AVFileType {
+    #[cfg(test)]
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
+        return key(unsafe { objc2_av_foundation::AVFileTypeQuickTimeMovie });
+    }
+    key(unsafe { AVFileTypeMPEG4 })
 }
 
 /// H.264 needs even dimensions: `Mp4::new` rounds down to them, as Windows' callers do.
@@ -140,7 +151,7 @@ unsafe impl Send for Mp4 {}
 impl Mp4 {
     /// Starts an MP4 at `path` (replacing any file there) of `width` × `height` (rounded down to
     /// even numbers) at `fps` frames a second, in HEVC if `hevc`, else H.264, with a sound track
-    /// fed by `audio` if `sound`.
+    /// fed by `audio` if `sound`. (The tests can make QuickTime movies too: see `file_type`.)
     pub fn new(path: &Path, width: u32, height: u32, fps: u32, hevc: bool, sound: bool, pace: Pace) -> Result<Mp4, String> {
         let start = |why: String| format!("Couldn't start the video encoder: {why}");
         let (width, height, fps) = (even(width), even(height), fps.max(1));
@@ -154,7 +165,7 @@ impl Mp4 {
         }
         let url = NSURL::from_file_path(path).ok_or_else(|| start(format!("{} isn't a file's path", path.display())))?;
         unsafe {
-            let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&url, key(AVFileTypeMPEG4)).map_err(|e| start(describe(&e)))?;
+            let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&url, file_type(path)).map_err(|e| start(describe(&e)))?;
             let real_time = pace == Pace::RealTime;
 
             let settings = video_settings(width, height, fps, hevc);
@@ -698,6 +709,26 @@ pub(crate) mod tests {
                 let (pcm, at) = tone(i, fps);
                 mp4.audio(&pcm, at)?;
             }
+        }
+        mp4.finish()
+    }
+
+    /// `seconds` of `width` × `height` at up to `fps` as macOS's own screen recordings are written:
+    /// a frame only when the screen has changed (here every frame but those `still` picks; the
+    /// first and last are always there), and sound all through it, a beep for the length of each
+    /// frame that's a multiple of `fps / 2` (twice a second) and quiet between, so where the sound
+    /// is can be told as the frames' can.
+    pub(crate) fn write_beeping(path: &Path, (width, height): (u32, u32), fps: u32, seconds: u32, hevc: bool, still: impl Fn(u32) -> bool) -> Result<(), String> {
+        let mut mp4 = Mp4::new(path, width, height, fps, hevc, true, Pace::Offline)?;
+        for i in 0..seconds * fps {
+            if i == 0 || i == seconds * fps - 1 || !still(i) {
+                mp4.frame(&rgba(i, width, height), width, height, at(i, fps))?;
+            }
+            let (mut pcm, at) = tone(i, fps);
+            if i % (fps / 2) != 0 {
+                pcm.fill(0);
+            }
+            mp4.audio(&pcm, at)?;
         }
         mp4.finish()
     }

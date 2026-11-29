@@ -287,6 +287,9 @@ pub fn content_type(path: &Path) -> &'static str {
         Some("gif") => "image/gif",
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
+        // macOS's own screen recordings, which only its library lists.
+        #[cfg(target_os = "macos")]
+        Some("mov") => "video/quicktime",
         _ => "application/octet-stream",
     }
 }
@@ -575,6 +578,7 @@ c"), "a'bc");
         assert_eq!(content_type(Path::new("a.gif")), "image/gif");
         assert_eq!(content_type(Path::new("a.mp4")), "video/mp4");
         assert_eq!(content_type(Path::new("a.webm")), "video/webm");
+        assert_eq!(content_type(Path::new("Screen Recording.MOV")), if cfg!(target_os = "macos") { "video/quicktime" } else { "application/octet-stream" });
         assert_eq!(content_type(Path::new("a.rsnip")), "application/octet-stream");
         assert_eq!(content_type(Path::new("noextension")), "application/octet-stream");
     }

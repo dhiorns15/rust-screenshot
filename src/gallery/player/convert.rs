@@ -1,6 +1,6 @@
-//! Saving a recording in the other format: an MP4 as a GIF, a GIF as an MP4. Frames come from the
-//! player's own decoders (`decode`), are taken at a steady rate, and go to RSnip's GIF writer or to
-//! an H.264 encoder: Media Foundation's on Windows (`encode::Mp4`, as recordings are made), on
+//! Saving a recording in the other format: an MP4 (or a QuickTime movie, on macOS) as a GIF, a GIF
+//! as an MP4. Frames come from the player's own decoders (`decode`), are taken at a steady rate,
+//! and go to RSnip's GIF writer or to an H.264 encoder: Media Foundation's on Windows (`encode::Mp4`, as recordings are made), on
 //! Linux GStreamer's, through the pipeline recordings use (`recorder::mp4_from_frames`), and on
 //! macOS AVFoundation's (`mac::encode`).
 
@@ -24,10 +24,11 @@ pub const MP4_FPS: u32 = 30;
 /// About the biggest H.264 encoders all take.
 const MP4_MAX: (u32, u32) = (3840, 2160);
 
-/// What a recording of `kind` is saved as: an MP4 as a GIF, and a GIF as an MP4.
+/// What a recording of `kind` is saved as: an MP4 (or macOS's QuickTime movie) as a GIF, and a
+/// GIF as an MP4.
 pub fn target(kind: Kind) -> Option<Kind> {
     match kind {
-        Kind::Mp4 => Some(Kind::Gif),
+        Kind::Mp4 | Kind::Mov => Some(Kind::Gif),
         Kind::Gif => Some(Kind::Mp4),
         // Linux's WebMs have no size known without decoding them all.
         Kind::WebM => None,
@@ -40,6 +41,7 @@ impl Kind {
             Kind::Mp4 => "MP4",
             Kind::Gif => "GIF",
             Kind::WebM => "WebM",
+            Kind::Mov => "MOV",
         }
     }
 
@@ -48,6 +50,7 @@ impl Kind {
             Kind::Mp4 => "mp4",
             Kind::Gif => "gif",
             Kind::WebM => "webm",
+            Kind::Mov => "mov",
         }
     }
 }
@@ -505,6 +508,30 @@ mod tests {
         let (_, delays) = gif_frames(&part);
         assert!(delays.len().abs_diff(12) <= 1, "{}", delays.len());
         assert_eq!(super::super::info(&part).duration, Some(Duration::from_secs(1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One of macOS's own screen recordings, a QuickTime movie with gaps where the screen was
+    /// still, saved as a GIF as an MP4 is: at its size, as long as it, each frame for as long as
+    /// it's on screen.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saves_a_quicktime_movie_as_a_gif() {
+        let dir = temp_dir("mov-gif");
+        let src = dir.join("Screen Recording 2026-11-28 at 10.16.00.mov");
+        crate::mac::encode::tests::write_beeping(&src, (160, 120), 30, 3, false, |i| i % 3 != 0).unwrap();
+        assert_eq!(Kind::of(&src).and_then(target), Some(Kind::Gif));
+
+        let dst = converted_path(&src, Kind::Gif);
+        assert_eq!(dst.file_name().unwrap(), "Screen Recording 2026-11-28 at 10.16.00.gif");
+        assert_eq!(convert(&src, &dst, Duration::ZERO, Duration::from_secs(3), &AtomicBool::new(false), &mut |_| {}), Ok(true));
+        let (size, delays) = gif_frames(&dst);
+        assert_eq!(size, (160, 120));
+        let length: u32 = delays.iter().map(|&d| d as u32).sum();
+        assert!(length.abs_diff(300) <= 9, "as long as the recording: {length} hundredths");
+        // A frame every tenth of a second, each one GIF frame (shown for one tick at 12 a second,
+        // or two).
+        assert!(delays.len().abs_diff(30) <= 1 && delays.iter().all(|&d| (8..=17).contains(&d)), "{delays:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

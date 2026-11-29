@@ -367,7 +367,8 @@ const SCREENSHOT_FOLDER_KEPT: Duration = Duration::from_secs(5);
 /// Screenshot app's Options (the `location` of `com.apple.screencapture`), else the Desktop. On
 /// Linux this hook is where the desktop's tool saves and where RSnip saved before there was a
 /// choice; macOS has no such folder of RSnip's (see `unix::screenshots_dir`). `bring_in` moves new
-/// screenshots from here, only those macOS marked as its own (see `is_screen_capture`).
+/// screenshots and screen recordings from here, only those macOS marked as its own (see
+/// `is_screen_capture`).
 pub fn legacy_save_folder() -> PathBuf {
     static KEPT: Mutex<Option<(Instant, PathBuf)>> = Mutex::new(None);
     let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

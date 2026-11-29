@@ -209,8 +209,8 @@ pub fn run(first: Option<Command>) {
                 eprintln!("RSnip can't show an icon on this desktop: no tray took it in {} s.{}", TRAY_WAIT.as_secs(), tray::HINT);
             }
         }
-        // New screenshots from the desktop's screenshot tool (or macOS's), into RSnip's folder (see
-        // `bring_in`).
+        // New screenshots from the desktop's screenshot tool (or macOS's screenshots and screen
+        // recordings), into RSnip's folder (see `bring_in`).
         if brought_in.elapsed() >= Duration::from_secs(2) {
             brought_in = Instant::now();
             super::bring_in::run(&platform::legacy_save_folder(), &platform::screenshots_dir(), platform::setting, platform::set_setting);

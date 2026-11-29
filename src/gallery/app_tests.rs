@@ -1535,6 +1535,62 @@ fn recordings_play_in_the_library() {
     assert!(h.state().player.is_none() && h.state().editor.is_some());
 }
 
+/// macOS's own screen recordings (QuickTime movies) are listed with their first frame, play with
+/// their sound, say what they are, can be saved as GIFs, and are trimmed as MP4s are: the trimmed
+/// copy, a QuickTime movie too, opens and plays to its end in the library's player.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_screen_recordings_are_listed_played_and_trimmed() {
+    let dir = fixtures("kittest-mov");
+    let mov = dir.join("Screen Recording 2026-11-28 at 10.16.00.mov");
+    crate::mac::encode::tests::write(&mov, (320, 240), 30, 2, false, true).unwrap();
+    let env = Env::sandbox(dir);
+    let mut h = Harness::builder().with_size(SIZE).with_step_dt(1.0 / 60.0).build_eframe(move |cc| App::new(&cc.egui_ctx, env, None));
+    settle(&mut h);
+    wait_for_thumbs(&mut h);
+    let thumb = h.state().thumbs.get(&mov).map(|t| t.tex.size());
+    assert!(thumb.is_some_and(|[w, h]| (w as f32 / h as f32 - 4.0 / 3.0).abs() < 0.02), "its first frame, the recording's shape: {thumb:?}");
+
+    click(&mut h, "Screen Recording 2026-11-28 at 10.16.00");
+    assert!(h.state().player.as_ref().is_some_and(|p| p.path == mov) && h.state().editor.is_none(), "it plays in the viewer");
+    wait_for_frame(&mut h);
+    assert!(shows(&h, "0:00 / 0:02") && shows(&h, icon::SPEAKER_HIGH), "its length, and sound to mute");
+    assert!(shows(&h, "Save as GIF…") && !disabled(&h, "Save as GIF…"));
+
+    // From 0.5 s to 1.5 s: from the keyframe at the start, so the first 1.5 s.
+    let trim = format!("{} Trim", icon::SCISSORS);
+    assert!(!disabled(&h, &trim));
+    click(&mut h, &trim);
+    for (at, button) in [(500, "Start here"), (1500, "End here")] {
+        h.state_mut().player.as_mut().unwrap().seek(Duration::from_millis(at));
+        settle(&mut h);
+        click(&mut h, button);
+    }
+    click(&mut h, "Save trimmed copy");
+    let copy = mov.with_file_name("Screen Recording 2026-11-28 at 10.16.00 (trimmed).mov");
+    assert!(h.state().player.as_ref().is_some_and(|p| p.path == copy), "the copy opens");
+    assert!(h.state().status.as_ref().is_some_and(|(text, _)| text.contains("from the keyframe before the start")));
+    assert_eq!(&std::fs::read(&copy).unwrap()[4..12], b"ftypqt  ", "a QuickTime movie, as the original is");
+    let info = super::player::info(&copy);
+    assert!(info.sound && info.duration.is_some_and(|d| d.abs_diff(Duration::from_millis(1500)) < Duration::from_millis(1)), "{info:?}");
+    wait_for_frame(&mut h);
+    h.state_mut().player.as_mut().unwrap().play();
+    for _ in 0..600 {
+        settle(&mut h);
+        if !h.state().player.as_ref().unwrap().playing() {
+            break;
+        }
+    }
+    let player = h.state().player.as_ref().unwrap();
+    assert_eq!((player.playing(), player.position(), &player.error), (false, info.duration.unwrap(), &None), "it plays to its end");
+
+    click(&mut h, "Gallery");
+    click(&mut h, "Screen Recording 2026-11-28 at 10.16.00");
+    for text in ["MOV recording", "0:02, with sound", "320 × 240 px"] {
+        assert!(shows(&h, text), "{text:?}");
+    }
+}
+
 #[test]
 fn the_library_copies_files_on_every_system() {
     let mut h = harness("kittest-copy-files");
