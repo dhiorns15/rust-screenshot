@@ -1,7 +1,9 @@
 //! Global keyboard shortcuts through the `global-hotkey` crate, which registers them with macOS's
 //! own hot keys (no Accessibility permission). The background icon holds them while it's in the
 //! menu bar (see `gallery::background::tray_mac`); they're kept in RSnip's settings (see
-//! `shortcuts::mac`), and a change there is picked up within a second, without a restart.
+//! `shortcuts::mac`), and a change there is picked up within a second, without a restart. Those
+//! macOS refuses (another app has the key) are left out, and Settings → Shortcuts is told which
+//! (see `shortcuts::mac::Relay`).
 //!
 //! macOS's hot keys are registered on the main thread and their presses come in as AppKit runs
 //! there (see `tray::beside_app`), so they're registered through `tray::on_main`, while a thread of
@@ -18,7 +20,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use objc2::MainThreadMarker;
 
 use super::tray;
-use crate::shortcuts::mac::{self as keys, COMMAND, CONTROL, OPTION, SHIFT};
+use crate::shortcuts::mac::{self as keys, Relay, COMMAND, CONTROL, OPTION, SHIFT};
 use crate::shortcuts::{Action, Table};
 
 /// How often the settings are read again.
@@ -52,7 +54,7 @@ pub fn start(read: impl Fn() -> Table + Send + 'static, scroll: bool, pressed: i
                         // A key set twice (by hand) is the first action's, as macOS refuses it the second time.
                         by_id = wanted.iter().rev().filter_map(|&(action, key)| Some((hotkey(key)?.id(), (action, key)))).collect();
                         let to_hold = wanted.clone();
-                        if tray::on_main(move |mtm| hold(mtm, &to_hold)).is_err() {
+                        if tray::on_main(move |mtm| relay().set_refused(&hold(mtm, &to_hold))).is_err() {
                             return;
                         }
                         held = Some(wanted);
@@ -84,7 +86,8 @@ impl Hotkeys {
         let _ = self.thread.join();
         let (done, gone) = channel();
         if tray::on_main(move |mtm| {
-            hold(mtm, &[]);
+            // None is held now, so none is refused: Settings mustn't warn of an icon that's gone.
+            relay().set_refused(&hold(mtm, &[]));
             let _ = done.send(());
         })
         .is_ok()
@@ -92,6 +95,12 @@ impl Hotkeys {
             let _ = gone.recv_timeout(Duration::from_secs(5));
         }
     }
+}
+
+/// Where the icon tells Settings → Shortcuts which keys macOS refused it (see `Relay`): the
+/// runtime folder, as for the keys it hands over (see `background::tray_mac`).
+fn relay() -> Relay {
+    Relay::new(crate::gallery::runtime_dir())
 }
 
 /// The shortcuts to hold: those set, but scrolling capture's only if it can be taken.
@@ -104,9 +113,9 @@ thread_local! {
     static HELD: RefCell<Option<(GlobalHotKeyManager, Vec<HotKey>)>> = const { RefCell::new(None) };
 }
 
-/// Holds just `wanted`, letting go of the rest; says on stderr which macOS refused, which doesn't
-/// keep the others from being held. With none wanted, lets go of the lot.
-fn hold(_mtm: MainThreadMarker, wanted: &[(Action, u32)]) {
+/// Holds just `wanted`, letting go of the rest, and returns the keys macOS refused, which doesn't
+/// keep the others from being held (each said on stderr too). With none wanted, lets go of the lot.
+fn hold(_mtm: MainThreadMarker, wanted: &[(Action, u32)]) -> Vec<u32> {
     HELD.with(|held| {
         let mut held = held.borrow_mut();
         if let Some((manager, keys)) = held.as_mut() {
@@ -117,25 +126,34 @@ fn hold(_mtm: MainThreadMarker, wanted: &[(Action, u32)]) {
         if wanted.is_empty() {
             // Dropping it takes its handler out of AppKit's events.
             *held = None;
-            return;
+            return Vec::new();
         }
         if held.is_none() {
             match GlobalHotKeyManager::new() {
                 Ok(manager) => *held = Some((manager, Vec::new())),
-                Err(e) => return eprintln!("RSnip can't have keyboard shortcuts: {e}"),
+                Err(e) => {
+                    eprintln!("RSnip can't have keyboard shortcuts: {e}");
+                    // None of them works.
+                    return wanted.iter().map(|&(_, key)| key).collect();
+                }
             }
         }
-        let Some((manager, keys)) = held.as_mut() else { return };
+        let Some((manager, keys)) = held.as_mut() else { return Vec::new() };
+        let mut refused = Vec::new();
         for &(action, key) in wanted {
-            let refused = match hotkey(key) {
+            let refusal = match hotkey(key) {
+                // Set twice by hand: it's held for the first action already (and Settings says so).
+                Some(hotkey) if keys.contains(&hotkey) => None,
                 Some(hotkey) => manager.register(hotkey).map(|()| keys.push(hotkey)).err().map(|e| e.to_string()),
                 None => Some("it isn't a key macOS has".to_owned()),
             };
-            if let Some(e) = refused {
+            if let Some(e) = refusal {
                 eprintln!("RSnip couldn't use {} for {}: {e}", keys::words(key), action.label().to_lowercase());
+                refused.push(key);
             }
         }
-    });
+        refused
+    })
 }
 
 /// A stored shortcut as `global-hotkey` has it.

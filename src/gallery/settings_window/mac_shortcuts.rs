@@ -4,7 +4,8 @@
 //!
 //! A key that's already a shortcut never reaches this window (macOS gives it to the icon), so
 //! while a key is awaited the icon hands such keys over instead of acting on them (see
-//! `shortcuts::mac::Relay`).
+//! `shortcuts::mac::Relay`). The icon says there too which keys macOS refused it (another app has
+//! the key), and the page warns of them.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -90,6 +91,15 @@ impl SettingsApp {
         for (a, b) in shortcuts::conflicts(&table) {
             let text = format!("{} is set for both {} and {}; only one of them will run.", keys::name(shortcuts::get(&table, a)), a.label(), b.label().to_lowercase());
             ui.label(RichText::new(text).color(Color32::from_rgb(255, 120, 110)));
+        }
+        // As the icon last held them; without it, the warning above says enough.
+        let refused = if self.env.tray_running() { self.relay().refused() } else { Vec::new() };
+        for &action in &actions {
+            let key = shortcuts::get(&table, action);
+            if key != 0 && refused.contains(&key) {
+                let text = format!("{} is taken by another app or by macOS, so it doesn't run {}: give it another key.", keys::name(key), action.label().to_lowercase());
+                ui.label(RichText::new(text).color(Color32::from_rgb(255, 120, 110)));
+            }
         }
         let muted = theme::palette(ui).muted;
         ui.label(RichText::new("Shortcuts work while RSnip is in the menu bar, even with the library closed.").color(muted));
