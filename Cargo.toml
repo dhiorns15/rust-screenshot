@@ -98,7 +98,7 @@ trash = "5"
 egui_kittest = { version = "0.37", features = ["eframe"] }
 proptest = "1"
 # Drawing QR codes for the tests of reading them.
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 
 # Pixel snapshots render on a GPU, so they run on Linux with a software one (ci/Dockerfile).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
