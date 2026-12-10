@@ -7,8 +7,8 @@
 //! Wayland). Small, medium and large buttons show on hover; for a recording, which would take them
 //! in, there are none, and the mouse wheel changes its size instead.
 //!
-//! The pictures come from Media Foundation on Windows (`mf`), and GStreamer's Video4Linux source
-//! elsewhere (`gst`).
+//! The pictures come from Media Foundation on Windows (`mf`), AVFoundation on macOS (`avf`), and
+//! GStreamer's Video4Linux source elsewhere (`gst`).
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
@@ -26,7 +26,9 @@ use super::theme::{self, icon, ACCENT};
 use super::APP_ID;
 use crate::options;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod avf;
+#[cfg(not(any(windows, target_os = "macos")))]
 pub mod gst;
 #[cfg(windows)]
 mod mf;
@@ -181,7 +183,7 @@ pub struct Sink {
 impl Sink {
     /// Passes a picture that's just come on, or drops it if the one before hasn't been taken yet.
     /// False once nothing is looking.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     pub fn picture(&self, image: ColorImage) -> bool {
         self.picture_taken(image, Instant::now())
     }
@@ -229,17 +231,24 @@ fn capture(device: Option<&str>, sink: &Sink) -> Result<(), String> {
     mf::capture(device, sink)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn capture(device: Option<&str>, sink: &Sink) -> Result<(), String> {
     gst::capture(device, sink)
+}
+
+#[cfg(target_os = "macos")]
+fn capture(device: Option<&str>, sink: &Sink) -> Result<(), String> {
+    avf::capture(device, sink)
 }
 
 /// The cameras there are, to choose from in Settings.
 pub fn cameras() -> Vec<SoundDevice> {
     #[cfg(windows)]
     return mf::cameras();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     return gst::cameras();
+    #[cfg(target_os = "macos")]
+    return avf::cameras();
 }
 
 /// A picture to stand in for a camera's (in tests, and the sandbox): coloured bars, with a lighter
@@ -293,18 +302,24 @@ pub fn run(args: &[String]) {
             builder.with_any_thread(true);
         }));
     }
+    super::platform::launch_options(super::platform::Role::CameraBubble, &mut options);
     let shown = eframe::run_native(
         TITLE,
         options,
         Box::new(move |cc| {
             // Its window is made, but not shown yet: out of the dock and Alt+Tab, and on top.
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             if let Some(window) = super::capture_panel::x11_window(cc) {
                 let _ = super::capture_panel::keep_off_the_taskbar(window);
                 let _ = never_focused(window);
             }
             #[cfg(windows)]
             without_a_frame(cc);
+            // On top on every Space, out of the Dock and ⌘Tab, and seen by screen recordings.
+            #[cfg(target_os = "macos")]
+            if let Some(window) = crate::mac::app::ns_window(cc) {
+                crate::mac::app::float(&window);
+            }
             let events = env.open_camera(launch.device.clone(), &cc.egui_ctx);
             Ok(Box::new(CameraBubble::new(&cc.egui_ctx, env, events, launch, true)))
         }),
@@ -316,7 +331,7 @@ pub fn run(args: &[String]) {
 
 /// Asks X11's window manager never to give the bubble the focus, so clicking or dragging it leaves
 /// it where it was: with the capture panel, which closes on losing it, or what's being recorded.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn never_focused(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     use x11rb::properties::WmHints;
     use x11rb::wrapper::ConnectionExt as _;
@@ -824,8 +839,9 @@ impl Bubble {
     fn spawn(launch: &Launch, ctx: Option<egui::Context>, lag: Option<Arc<AtomicU32>>) -> Bubble {
         let said = Arc::new(Mutex::new(Said::default()));
         let mut command = command(launch);
-        // And if the recorder goes without closing it (killed, say), it goes too.
-        #[cfg(not(windows))]
+        // And if the recorder goes without closing it (killed, say), it goes too. Only Linux can
+        // ask for that.
+        #[cfg(target_os = "linux")]
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut command, || {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);

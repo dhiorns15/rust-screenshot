@@ -14,15 +14,16 @@ mod describer;
 mod desktop_tests;
 #[cfg(not(windows))]
 mod pick_area;
-#[cfg(not(windows))]
+pub(crate) mod picking;
+#[cfg(not(any(windows, target_os = "macos")))]
 mod file_clipboard;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod portal;
 #[cfg(not(windows))]
 mod recorder;
 #[cfg(not(windows))]
 mod screenshot;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod scroll;
 #[cfg(test)]
 mod capture_panel_tests;
@@ -36,6 +37,9 @@ mod dragout;
 mod gallery;
 mod info;
 mod library;
+/// Windows' pin is its own (`crate::pin`); this is macOS's, tested everywhere.
+#[cfg(any(target_os = "macos", test))]
+mod pin;
 mod platform;
 mod player;
 mod pushing;
@@ -53,6 +57,8 @@ pub(crate) mod words;
 pub use auto_push::start as start_auto_push;
 pub use camera::run as run_camera;
 pub use capture_panel::run as run_capture_panel;
+#[cfg(target_os = "macos")]
+pub use pin::{run as run_pin, TEMPORARY as PIN_TEMPORARY};
 pub use settings_window::run as run_settings;
 #[cfg(not(windows))]
 pub use background::{capture, quit as quit_background, record, run as run_background};
@@ -60,19 +66,28 @@ pub use background::{capture, quit as quit_background, record, run as run_backgr
 pub use screenshot::{Capture, Mode as CaptureMode};
 #[cfg(not(windows))]
 pub use platform::runtime_dir;
+#[cfg(target_os = "macos")]
+pub use platform::support_dir;
+#[cfg(target_os = "macos")]
+pub(crate) use platform::Role;
 
-/// `rsnip --pick-area <frame> [purpose]`: prints the area picked on the frame (see `pick_area`).
+/// `rsnip --pick-area <frame> [purpose] …` (`args` are what follows it): prints the area picked
+/// on the frame, or on one of several (see `pick_area::Request`).
 #[cfg(not(windows))]
-pub fn pick_area(frame: &Path, purpose: Option<&str>) {
-    if let Some(a) = pick_area::run(frame, pick_area::Purpose::parse(purpose)) {
-        println!("{} {} {} {}", a.x, a.y, a.width, a.height);
+pub fn pick_area(args: &[String]) {
+    let Some(request) = pick_area::Request::parse(args) else {
+        eprintln!("Usage: rsnip --pick-area <frame.png> [capture|text|scroll|record] [--frame <frame.png>]… [--windows <file>] [--magnifier]");
+        return;
+    };
+    if let Some(picked) = pick_area::run(&request) {
+        println!("{}", picked.answer(request.frames.len()));
     }
 }
 
 /// `rsnip --update`: checks for a newer version and installs it where RSnip can (a copy from the
 /// .deb or .rpm, as Settings → Updates does), else says where to get it. Exits with 1 if that
 /// failed.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn run_update() {
     let fail = |what: &str, e: String| {
         eprintln!("{what}: {e}");
@@ -94,6 +109,39 @@ pub fn run_update() {
         Err(e) => fail("Couldn't install the update", e),
     }
 }
+
+/// `rsnip --update` on macOS: checks for a newer version and installs it over RSnip.app where it
+/// can (as Settings → Updates does), else says why not and where to get it. Exits with 1 if that
+/// failed.
+#[cfg(target_os = "macos")]
+pub fn run_update() {
+    let fail = |what: &str, e: String| {
+        eprintln!("{what}: {e}");
+        std::process::exit(1);
+    };
+    println!("Checking for updates…");
+    let release = match update::check(crate::options::RELEASE_CANDIDATES.read(platform::setting)) {
+        Ok(Some(release)) => release,
+        Ok(None) => return println!("You have the latest version, {}.", update::Version::current()),
+        Err(e) => return fail("Couldn't check", e),
+    };
+    println!("RSnip {} is available (you have {}).", release.version, update::Version::current());
+    if let Some(why) = platform::app_install().why_not() {
+        return println!("{why} Download the new version from {}", release.page);
+    }
+    if release.app.is_none() {
+        return println!("That release has no macOS app to install. See {}", release.page);
+    }
+    println!("Installing it…");
+    match platform::install_app_update(&release) {
+        Ok(()) => println!("Installed. Open RSnip again to use the new version.{}", if platform::ad_hoc_signed() { format!(" {PERMISSIONS_AGAIN}") } else { String::new() }),
+        Err(e) => fail("Couldn't install the update", format!("{e}. You can download the new version from {}", release.page)),
+    }
+}
+
+/// What macOS does after an update of an ad-hoc signed RSnip (see `platform::ad_hoc_signed`).
+#[cfg(target_os = "macos")]
+pub const PERMISSIONS_AGAIN: &str = "macOS will ask again for permission to record the screen (and to use the camera and microphone): this copy isn't signed with a developer certificate, so macOS sees each new version as a new app.";
 
 /// `rsnip --check-recording`: records a moment of a test picture as a recording would be made now
 /// and says what it came out as, or what's missing (exiting with 1).
@@ -157,7 +205,7 @@ pub fn run(file: Option<PathBuf>) {
     #[cfg(windows)]
     auto_push::start(|_, _| {});
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_inner_size([1280.0, 820.0])
@@ -166,13 +214,16 @@ pub fn run(file: Option<PathBuf>) {
             .with_app_id(APP_ID),
         ..Default::default()
     };
+    platform::launch_options(platform::Role::Library, &mut options);
     let _ = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, Env::real(), file)))));
 }
 
-/// A screenshot or recording the library lists.
+/// A screenshot or recording the library lists. On macOS that's also its own screen recordings,
+/// QuickTime movies (see `player::Kind::Mov`).
 fn is_library_file(path: &Path) -> bool {
     let ext = path.extension().map(|x| x.to_ascii_lowercase());
-    matches!(ext.as_deref().and_then(|x| x.to_str()), Some("png" | "jpg" | "jpeg" | "gif" | "mp4" | "webm"))
+    let ext = ext.as_deref().and_then(|x| x.to_str());
+    matches!(ext, Some("png" | "jpg" | "jpeg" | "gif" | "mp4" | "webm")) || cfg!(target_os = "macos") && ext == Some("mov")
 }
 
 /// The screenshots and recordings in `dir`, as the library lists them.
@@ -387,7 +438,7 @@ impl App {
                 let size = (THUMB.x as u32 * 2, THUMB.y as u32 * 2);
                 let thumb = match player::Kind::of(&path) {
                     // Recordings show their first frame.
-                    Some(player::Kind::Mp4 | player::Kind::WebM) => player::first_frame(&path, size),
+                    Some(player::Kind::Mp4 | player::Kind::WebM | player::Kind::Mov) => player::first_frame(&path, size),
                     _ => image::open(&path).ok().map(|img| {
                         let t = img.thumbnail(size.0, size.1).to_rgba8();
                         ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw())
@@ -795,10 +846,10 @@ impl App {
         match self.env.copy_text(text) {
             Ok(()) if cut => {
                 self.editor.as_mut().unwrap().delete_selected(&mut self.tools);
-                self.set_status("Cut the annotation: Ctrl+V pastes it");
+                self.set_status(platform::keys("Cut the annotation: Ctrl+V pastes it"));
             }
             // Ctrl+C used to copy the image whatever was selected.
-            Ok(()) => self.set_status("Copied the annotation: Ctrl+V pastes it"),
+            Ok(()) => self.set_status(platform::keys("Copied the annotation: Ctrl+V pastes it")),
             Err(e) => self.set_status(e),
         }
     }
@@ -881,6 +932,11 @@ impl App {
     /// Lights the window up while files are dragged over it, to say they can be dropped.
     fn drop_highlight(&self, ctx: &egui::Context) {
         if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        // Not for the library's own drag out passing over it, which it doesn't take.
+        #[cfg(target_os = "macos")]
+        if ctx.input(|i| i.raw.hovered_files.iter().all(|f| f.path.as_deref().is_some_and(crate::mac::drag::dragging_out))) {
             return;
         }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-files")));
@@ -1180,12 +1236,12 @@ impl App {
 
     fn history(&mut self, ui: &mut egui::Ui) {
         let (can_undo, can_redo) = self.editor.as_ref().map_or((false, false), |e| (e.doc.can_undo(), e.doc.can_redo()));
-        if ui.add_enabled(can_undo, IconButton::new(icon::ARROW_COUNTER_CLOCKWISE, "Undo")).on_hover_text("Undo (Ctrl+Z)").clicked() {
+        if ui.add_enabled(can_undo, IconButton::new(icon::ARROW_COUNTER_CLOCKWISE, "Undo")).on_hover_text(platform::keys("Undo (Ctrl+Z)")).clicked() {
             let editor = self.editor.as_mut().unwrap();
             editor.finish_text(&self.tools);
             editor.doc.undo();
         }
-        if ui.add_enabled(can_redo, IconButton::new(icon::ARROW_CLOCKWISE, "Redo")).on_hover_text("Redo (Ctrl+Y)").clicked() {
+        if ui.add_enabled(can_redo, IconButton::new(icon::ARROW_CLOCKWISE, "Redo")).on_hover_text(platform::keys(if cfg!(target_os = "macos") { "Redo (Ctrl+Shift+Z)" } else { "Redo (Ctrl+Y)" })).clicked() {
             let editor = self.editor.as_mut().unwrap();
             editor.finish_text(&self.tools);
             editor.doc.redo();
@@ -1201,7 +1257,7 @@ impl App {
                     let button = IconButton::new(theme::tool_icon(tool), label).selected(self.tools.tool == tool).captioned(captioned).narrow(narrow);
                     let response = ui.add(button).on_hover_ui(|ui| {
                         ui.label(RichText::new(label).strong());
-                        ui.label(help);
+                        ui.label(platform::keys(help));
                     });
                     if response.clicked() {
                         if let Some(editor) = &mut self.editor {
@@ -1236,11 +1292,11 @@ impl App {
             egui::containers::menu::MenuButton::new(format!("{}  Export  {}", icon::EXPORT, icon::CARET_DOWN)).config(config).ui(ui, |ui| self.export_menu(ui))
         });
         let save = theme::primary_button(theme::label(icon::FLOPPY_DISK, "Save"));
-        if ui.add_enabled(enabled && self.dirty(), save).on_hover_text("Overwrite the screenshot (Ctrl+S)").clicked() {
+        if ui.add_enabled(enabled && self.dirty(), save).on_hover_text(platform::keys("Overwrite the screenshot (Ctrl+S)")).clicked() {
             self.save(false);
         }
         let copy = egui::Button::new(theme::label(icon::COPY, "Copy"));
-        if ui.add_enabled(enabled, copy).on_hover_text("Copy to clipboard (Ctrl+C)").clicked() {
+        if ui.add_enabled(enabled, copy).on_hover_text(platform::keys("Copy to clipboard (Ctrl+C)")).clicked() {
             self.copy();
         }
     }
@@ -1336,7 +1392,7 @@ impl App {
                 TOOLS.iter().find(|t| t.0 == self.tools.tool).map_or("", |t| t.3)
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(hint).color(theme::palette(ui).muted)).truncate());
+                ui.add(egui::Label::new(RichText::new(platform::keys(hint)).color(theme::palette(ui).muted)).truncate());
             });
         });
     }
@@ -1363,12 +1419,17 @@ impl App {
                 return;
             }
             TextStatus::Unavailable => {
-                ui.label(RichText::new("Copying text needs Tesseract: install the tesseract-ocr package, then reopen RSnip").color(muted));
+                #[cfg(not(target_os = "macos"))]
+                let why = "Copying text needs Tesseract: install the tesseract-ocr package, then reopen RSnip";
+                // Vision is always there, so this isn't normally reached.
+                #[cfg(target_os = "macos")]
+                let why = "Copying text needs text recognition, which isn't available here";
+                ui.label(RichText::new(why).color(muted));
                 return;
             }
         };
         let copy = egui::Button::new(theme::label(icon::COPY, "Copy selection"));
-        if ui.add_enabled(selected, copy).on_hover_text("Copy the selected text (Ctrl+C)").clicked() {
+        if ui.add_enabled(selected, copy).on_hover_text(platform::keys("Copy the selected text (Ctrl+C)")).clicked() {
             let text = editor.selected_text().unwrap_or_default();
             self.copy_words(&text);
             return;
@@ -1378,7 +1439,7 @@ impl App {
             self.copy_words(&text);
             return;
         }
-        if ui.add_enabled(any, egui::Button::new("Select all")).on_hover_text("Ctrl+A").clicked() {
+        if ui.add_enabled(any, egui::Button::new("Select all")).on_hover_text(platform::keys("Ctrl+A")).clicked() {
             editor.select_all_text();
         }
     }
@@ -1456,7 +1517,7 @@ impl App {
 
     fn export_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(200.0);
-        if ui.button(theme::label(icon::FLOPPY_DISK, "Save copy…")).on_hover_text("Save as a new file (Ctrl+Shift+S)").clicked() {
+        if ui.button(theme::label(icon::FLOPPY_DISK, "Save copy…")).on_hover_text(platform::keys("Save as a new file (Ctrl+Shift+S)")).clicked() {
             self.save(true);
             ui.close();
         }
@@ -1491,7 +1552,7 @@ impl App {
                 ui.close();
             }
         }
-        if platform::EXTRAS {
+        if platform::PIN {
             let pin = ui.button(theme::label(icon::PUSH_PIN, "Pin to screen"));
             if pin.on_hover_text("Keep the image on top of other windows for reference").clicked() {
                 self.pin();
@@ -1590,11 +1651,11 @@ impl App {
                 if ui.small_button("1:1").on_hover_text("Actual size").clicked() {
                     editor.zoom = Some(1.0);
                 }
-                if ui.small_button("Fit").on_hover_text("Ctrl+0").clicked() {
+                if ui.small_button("Fit").on_hover_text(platform::keys("Ctrl+0")).clicked() {
                     editor.zoom = None;
                 }
                 ui.label(format!("{:.0}%", editor.shown_scale * 100.0));
-                ui.label(RichText::new("Ctrl+scroll to zoom").weak().small());
+                ui.label(RichText::new(platform::keys("Ctrl+scroll to zoom")).weak().small());
             });
         });
     }
@@ -1661,6 +1722,10 @@ impl eframe::App for App {
         if self.pending.is_none() {
             self.shortcuts(ctx);
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+            // A drag out of the library can end on it on macOS, where the drag doesn't hold the
+            // library up until it's dropped: the files it brings back are here already.
+            #[cfg(target_os = "macos")]
+            let dropped = crate::mac::drag::leave_out_dragged(dropped, |file| file.path());
             if !dropped.is_empty() {
                 self.drop_files(dropped);
             }
@@ -1787,10 +1852,18 @@ pub fn move_into_place(working: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-/// RSnip's icon for a window's title bar and taskbar button.
+/// RSnip's icon for a window's title bar and taskbar button. On macOS eframe makes it the Dock
+/// icon while RSnip runs, so it's drawn there as the app's icon is (see `icon_art::render_mac`),
+/// and 256 pixels across: the Dock at its largest, on a Retina screen.
 fn window_icon() -> Arc<egui::IconData> {
+    #[cfg(not(target_os = "macos"))]
     let size = 64;
+    #[cfg(not(target_os = "macos"))]
     let bgra = crate::icon_art::render(size);
+    #[cfg(target_os = "macos")]
+    let size = 256;
+    #[cfg(target_os = "macos")]
+    let bgra = crate::icon_art::render_mac(size);
     let rgba = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     Arc::new(egui::IconData { rgba, width: size as u32, height: size as u32 })
 }
@@ -1808,11 +1881,21 @@ pub fn open_system_info() {
     platform::open_settings(true);
 }
 
-/// Saves RSnip's icon as a PNG, for the menu entry installer/linux/install.sh writes.
+/// Saves RSnip's icon as a PNG: 256 pixels across, for the menu entry installer/linux/install.sh
+/// writes, or `pixels` across. On macOS a size draws it as macOS app icons are drawn, for the
+/// app's .icns (installer/macos/build.sh); see `icon_art::render_mac`.
 #[cfg(not(windows))]
-pub fn write_icon(path: &Path) -> Result<(), String> {
-    let size = 256;
-    let rgba: Vec<u8> = crate::icon_art::render(size).chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+pub fn write_icon(path: &Path, pixels: Option<u32>) -> Result<(), String> {
+    let size = match pixels {
+        None => 256,
+        Some(n @ 1..=2048) => n as i32,
+        Some(n) => return Err(format!("{n} pixels is no size for an icon (1 to 2048)")),
+    };
+    #[cfg(target_os = "macos")]
+    let bgra = if pixels.is_some() { crate::icon_art::render_mac(size) } else { crate::icon_art::render(size) };
+    #[cfg(not(target_os = "macos"))]
+    let bgra = crate::icon_art::render(size);
+    let rgba: Vec<u8> = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     image::save_buffer(path, &rgba, size as u32, size as u32, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
 }
 
@@ -2015,6 +2098,26 @@ mod tests {
         dir
     }
 
+    /// macOS's own screen recordings, QuickTime movies, are listed there and nowhere else.
+    #[test]
+    fn quicktime_movies_are_listed_on_macos_only() {
+        let dir = sandbox_dir("listed-mov");
+        let names = ["Screen Recording 2026-11-28 at 10.16.00.mov", "Clip.MOV", "Screenshot a.png", "Recording b.mp4", "notes.txt"];
+        for name in names {
+            std::fs::write(dir.join(name), b"data").unwrap();
+        }
+        let mut listed: Vec<String> = library_files(&dir).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        listed.sort();
+        let mut expected = vec!["Recording b.mp4", "Screenshot a.png"];
+        if cfg!(target_os = "macos") {
+            expected.extend(["Clip.MOV", "Screen Recording 2026-11-28 at 10.16.00.mov"]);
+        }
+        expected.sort();
+        assert_eq!(listed, expected);
+        assert_eq!(is_video(&dir.join("Clip.MOV")), cfg!(target_os = "macos"), "a recording, opened in the player");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn recordings_appear_only_once_finished() {
         let dir = sandbox_dir("working-recording");
@@ -2178,6 +2281,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(back.dimensions(), (30, 20));
         assert!(back.get_pixel(15, 10).0.iter().all(|&c| c > 245), "transparency flattens to white");
+    }
+
+    /// The Dock icon is the app icon's inset drawing, not the full-bleed tile.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_window_icon_is_drawn_as_macos_app_icons_are() {
+        let icon = super::window_icon();
+        let n = icon.width as usize;
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&icon.rgba[(y * n + x) * 4..][..4]).unwrap();
+        for (x, y) in [(0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1)] {
+            assert_eq!(at(x, y)[3], 0, "corner {x},{y}");
+        }
+        // The full-bleed tile reaches 3% from the edge; this one stops well short of it.
+        assert_eq!(at(n * 6 / 100, n / 2)[3], 0, "the margin");
+        // Above the white dot in the middle.
+        assert_eq!(at(n / 2, n * 37 / 100), [37, 99, 235, 255], "the tile");
     }
 
     #[test]

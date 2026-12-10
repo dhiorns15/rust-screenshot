@@ -1,10 +1,13 @@
 //! Playing recordings in the library, trimming them, and saving them in the other format (see
-//! `convert`). MP4s (and Linux's WebM) are decoded by the system, GStreamer on Linux (`gst`) and
-//! Media Foundation on Windows (`mf`), and GIFs by RSnip, on a thread of their own a few frames
-//! ahead; the player shows each frame when its time comes.
+//! `convert`). MP4s (and Linux's WebM, and macOS's own QuickTime movies) are decoded by the
+//! system, GStreamer on Linux (`gst`), Media Foundation on Windows (`mf`) and AVFoundation on macOS
+//! (`avf`), and GIFs by RSnip, on a thread of their own a few frames ahead; the player shows each
+//! frame when its time comes.
 
+#[cfg(target_os = "macos")]
+mod avf;
 mod convert;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod gst;
 #[cfg(windows)]
 mod mf;
@@ -38,6 +41,10 @@ pub enum Kind {
     Mp4,
     Gif,
     WebM,
+    /// A QuickTime movie, as macOS's own screen recordings are (Shift-Command-5, QuickTime
+    /// Player). Only ever on macOS, where AVFoundation reads them; elsewhere a `.mov` is none.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Mov,
 }
 
 impl Kind {
@@ -46,11 +53,14 @@ impl Kind {
             "mp4" => Some(Kind::Mp4),
             "gif" => Some(Kind::Gif),
             "webm" => Some(Kind::WebM),
+            #[cfg(target_os = "macos")]
+            "mov" => Some(Kind::Mov),
             _ => None,
         }
     }
 
-    /// Trimming copies frames as they are, which RSnip can do for these (see `mp4` and `trim_gif`).
+    /// Trimming copies frames as they are, which RSnip can do for these (see `mp4` and `trim_gif`):
+    /// a QuickTime movie is cut as an MP4 is, the two being the same boxes.
     pub fn can_trim(self) -> bool {
         self != Kind::WebM
     }
@@ -62,7 +72,7 @@ impl Kind {
 pub struct Info {
     pub duration: Option<Duration>,
     pub size: Option<(u32, u32)>,
-    /// An MP4 or WebM with a sound track. (GIFs have none.)
+    /// An MP4, WebM or QuickTime movie with a sound track. (GIFs have none.)
     pub sound: bool,
 }
 
@@ -75,6 +85,12 @@ pub fn info(path: &Path) -> Info {
         Some(Kind::Gif) => gif_info(path).unwrap_or_default(),
         // Nothing else is known about a WebM without reading it all.
         Some(Kind::WebM) => Info { sound: webm_has_sound(path), ..Info::default() },
+        // AVFoundation, which plays it, says: RSnip's own reader would have to know QuickTime's
+        // ways (references to other files, uncompressed sound a sample at a time).
+        #[cfg(target_os = "macos")]
+        Some(Kind::Mov) => avf::info(path),
+        #[cfg(not(target_os = "macos"))]
+        Some(Kind::Mov) => Info::default(),
         None => Info::default(),
     }
 }
@@ -123,8 +139,10 @@ type StartSound = fn(&Path, Duration, Instant) -> Option<Sound>;
 
 /// Plays a recording's sound from `from` through the system's speakers, if it can (see `StartSound`).
 pub fn play_sound(path: &Path, from: Duration, due: Instant) -> Option<Sound> {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     return gst::sound(path, from, due);
+    #[cfg(target_os = "macos")]
+    return avf::sound(path, from, due);
     #[cfg(windows)]
     return mf::sound(path, from, due);
 }
@@ -196,8 +214,10 @@ pub fn decode(path: &Path, from: Duration, max: (u32, u32), ctx: Option<egui::Co
     std::thread::spawn(move || {
         let result = match Kind::of(&path) {
             Some(Kind::Gif) => decode_gif(&path, from, max, &sink),
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             _ => gst::decode(&path, from, max, &sink),
+            #[cfg(target_os = "macos")]
+            _ => avf::decode(&path, from, max, &sink),
             #[cfg(windows)]
             _ => mf::decode(&path, from, max, &sink),
         };
@@ -210,6 +230,7 @@ pub fn decode(path: &Path, from: Duration, max: (u32, u32), ctx: Option<egui::Co
 
 /// Whether a recording plays: its first frame decodes (for `rsnip --check-recording`).
 #[cfg(not(windows))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn can_play(path: &Path) -> Result<(), String> {
     let decoding = decode(path, Duration::ZERO, (320, 240), None);
     match decoding.frames.recv_timeout(Duration::from_secs(10)) {
@@ -353,10 +374,10 @@ fn copy_gif(src: &Path, dst: &Path, from: Duration, to: Duration) -> Result<(), 
 }
 
 /// Copies `from`..`to` of a recording to `dst`, without re-encoding it; returns the part kept
-/// (an MP4's start moves back to a keyframe).
+/// (an MP4's start moves back to a keyframe, as a QuickTime movie's does).
 pub fn trim(src: &Path, dst: &Path, from: Duration, to: Duration) -> Result<(Duration, Duration), String> {
     match Kind::of(src) {
-        Some(Kind::Mp4) => Movie::open(src)?.cut(src, dst, from, to),
+        Some(Kind::Mp4 | Kind::Mov) => Movie::open(src)?.cut(src, dst, from, to),
         Some(Kind::Gif) => trim_gif(src, dst, from, to).map(|_| (from, to)),
         _ => Err("Only MP4 and GIF recordings can be trimmed".into()),
     }
@@ -730,7 +751,12 @@ impl Player {
                     if ui.button("Cancel").clicked() {
                         self.trim = None;
                     }
-                    let note = if self.kind == Kind::Mp4 { "Starts at the keyframe at or before the start (one every second)" } else { "Saves the kept part as a new GIF" };
+                    let note = match self.kind {
+                        Kind::Mp4 => "Starts at the keyframe at or before the start (one every second)",
+                        // macOS's own recordings may have them further apart.
+                        Kind::Mov => "Starts at the keyframe at or before the start",
+                        _ => "Saves the kept part as a new GIF",
+                    };
                     if ui.add(super::theme::primary_button("Save trimmed copy")).on_hover_text(note).clicked() {
                         request = Some(Request::Trim(from, to));
                     }

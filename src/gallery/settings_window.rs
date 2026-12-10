@@ -2,7 +2,8 @@
 //!
 //! It reads and writes the same settings as the tray app and tells the running tray app to apply
 //! them. On Windows, shortcuts are recorded by the tray app (its keyboard hook sees keys like Print
-//! Screen before anything else); on Linux, here, into GNOME's settings (see `linux_shortcuts`).
+//! Screen before anything else); on Linux, here, into GNOME's settings (see `linux_shortcuts`);
+//! on macOS, here, into RSnip's own, for the menu-bar icon (see `mac_shortcuts`).
 //! Settings are re-read every half second, so changes made elsewhere show up.
 
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use crate::update::Release;
 
 mod descriptions;
 mod linux_shortcuts;
+mod mac_shortcuts;
 mod push;
 mod watermark;
 
@@ -49,7 +51,7 @@ pub fn run() {
         return;
     }
     let _ = std::fs::remove_file(platform::request_path("Settings"));
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_inner_size([800.0, 580.0])
@@ -58,6 +60,7 @@ pub fn run() {
             .with_app_id(super::APP_ID),
         ..Default::default()
     };
+    platform::launch_options(platform::Role::Settings, &mut options);
     let _ = eframe::run_native(
         TITLE,
         options,
@@ -131,6 +134,8 @@ impl Section {
     }
 }
 
+// A release has one more download on macOS (the app); there's only ever one of these.
+#[cfg_attr(target_os = "macos", allow(clippy::large_enum_variant))]
 enum UpdateCheck {
     Idle,
     Checking(Receiver<Result<Option<Release>, String>>),
@@ -177,6 +182,8 @@ pub struct SettingsApp {
     describe: descriptions::DescribeState,
     /// RSnip's shortcuts in GNOME's settings (Linux).
     gnome: linux_shortcuts::GnomeShortcuts,
+    /// The shortcut being recorded (macOS).
+    mac_keys: mac_shortcuts::MacShortcuts,
     watermarking: watermark::WatermarkState,
 }
 
@@ -195,7 +202,7 @@ impl SettingsApp {
         ctx.set_fonts(fonts);
         let section = Section::General;
         let home = env.host().home;
-        SettingsApp { env, section, update: UpdateCheck::Idle, note: None, gpu: None, report: None, crash: None, checking_recording: None, recording_support: None, sound_devices: Default::default(), home, picking: None, left_behind: None, counted: None, moving: None, old: None, installing: Installing::Idle, restart_tray: false, push: Default::default(), describe: Default::default(), gnome: Default::default(), watermarking: Default::default() }
+        SettingsApp { env, section, update: UpdateCheck::Idle, note: None, gpu: None, report: None, crash: None, checking_recording: None, recording_support: None, sound_devices: Default::default(), home, picking: None, left_behind: None, counted: None, moving: None, old: None, installing: Installing::Idle, restart_tray: false, push: Default::default(), describe: Default::default(), gnome: Default::default(), mac_keys: Default::default(), watermarking: Default::default() }
     }
 
     pub fn sections(&self) -> Vec<Section> {
@@ -233,6 +240,7 @@ impl SettingsApp {
         self.report = None;
         self.sound_devices = Default::default();
         self.gnome.reopen();
+        self.stop_recording_key();
     }
 
     /// Goes to the section a launch asked for (see `asked`); Updates checks for one too, unless
@@ -273,6 +281,7 @@ impl SettingsApp {
             Section::General => self.general(ui),
             Section::Capture => self.capture(ui),
             Section::Shortcuts if self.env.tray_app => self.shortcuts(ui),
+            Section::Shortcuts if self.env.mac_shortcuts => self.mac_shortcuts(ui),
             Section::Shortcuts => self.linux_shortcuts(ui),
             Section::Recording => self.recording(ui),
             Section::Library => self.library(ui),
@@ -321,7 +330,10 @@ impl SettingsApp {
         let mut on = self.get(options::RUN_IN_BACKGROUND);
         theme::card(ui, |ui| {
             let title = "Keep RSnip in the background";
+            #[cfg(not(target_os = "macos"))]
             let detail = "An icon in the top bar or panel stays when the library closes, for recording and opening it again";
+            #[cfg(target_os = "macos")]
+            let detail = "An icon in the menu bar stays when the library closes, for recording and opening it again";
             if row(ui, title, detail, |ui| theme::switch(ui, &mut on, title)).changed() {
                 self.env.set_setting(options::RUN_IN_BACKGROUND.name, on as u32);
                 if on {
@@ -337,12 +349,17 @@ impl SettingsApp {
                 if row(ui, title, "Put the icon there when you sign in, without opening the library", |ui| theme::switch(ui, &mut start, title)).changed()
                     && !self.env.set_start_with_windows(start)
                 {
-                    self.note = Some("Couldn't change that: writing the autostart entry failed.".into());
+                    let failed = if cfg!(target_os = "macos") { "Couldn't change that: writing RSnip's LaunchAgent (in ~/Library/LaunchAgents) failed." } else { "Couldn't change that: writing the autostart entry failed." };
+                    self.note = Some(failed.into());
                 }
             });
         });
         if on && !self.env.tray_running() {
+            #[cfg(not(target_os = "macos"))]
             let text = "The icon isn't showing: this desktop may not show app icons. On GNOME, the AppIndicator extension adds them.";
+            // There's always a menu bar: RSnip in the background isn't running (yet).
+            #[cfg(target_os = "macos")]
+            let text = "The icon isn't showing in the menu bar yet. If it doesn't appear, turn this off and on again.";
             ui.label(RichText::new(text).color(theme::palette(ui).muted));
             // It may just be starting.
             ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -359,12 +376,17 @@ impl SettingsApp {
             }
             ui.separator();
             self.flag_row(ui, options::OPEN_EDITOR, "Open the editor after capture", "Every capture opens straight in the editor");
-            // On Linux the area is picked on a still of the screen, and Recording has its own Hide.
+            // Windows' overlay and macOS's picker have a magnifier; Linux's picker has none.
+            if self.env.tray_app || platform::MAGNIFIER {
+                // macOS's says where the pixel is, not its colour.
+                let says = if cfg!(target_os = "macos") { "Zoomed pixels and their position by the pointer. Press M while picking an area to show or hide it" } else { "Zoomed pixels, position and colour by the cursor. Press M while selecting to show or hide it" };
+                ui.separator();
+                self.flag_row(ui, options::SHOW_MAGNIFIER, "Show the magnifier", says);
+            }
+            // On Linux and macOS Recording has its own Hide.
             if !self.env.tray_app {
                 return;
             }
-            ui.separator();
-            self.flag_row(ui, options::SHOW_MAGNIFIER, "Show the magnifier", "Zoomed pixels, position and colour by the cursor. Press M while selecting to show or hide it");
             ui.separator();
             self.flag_row(ui, options::HIDE_WHILE_CAPTURING, "Hide RSnip while capturing", "The library and Settings step aside during a capture or recording, and come back after");
         });
@@ -479,7 +501,11 @@ impl SettingsApp {
             });
             ui.horizontal_wrapped(|ui| {
                 let muted = theme::palette(ui).muted;
-                ui.label(RichText::new("Record from RSnip's icon in the top bar or panel. To record with a key, which stops the recording too, give it one in").color(muted));
+                #[cfg(not(target_os = "macos"))]
+                let text = "Record from RSnip's icon in the top bar or panel. To record with a key, which stops the recording too, give it one in";
+                #[cfg(target_os = "macos")]
+                let text = "Record from RSnip's icon in the menu bar. To record with a key, which stops the recording too, give it one in";
+                ui.label(RichText::new(text).color(muted));
                 if ui.link("Shortcuts").clicked() {
                     self.open(Section::Shortcuts);
                 }
@@ -636,11 +662,16 @@ impl SettingsApp {
                     }
                 });
             }
-            // On Linux, screenshots come from the desktop's own tool, which keeps to its folder.
+            // On Linux, screenshots come from the desktop's own tool, which keeps to its folder; on
+            // macOS from macOS's, which saves them and its screen recordings to the Desktop.
             if let Some(desktop) = self.env.desktop_screenshots().filter(|d| *d != env_dir) {
                 ui.separator();
-                let title = "Bring in the desktop's screenshots";
-                let detail = format!("Moves new ones here from {}, where the desktop's screenshot tool saves them", system_info::tidy_path(&desktop, home.as_deref()));
+                let from = system_info::tidy_path(&desktop, home.as_deref());
+                let (title, detail) = if cfg!(target_os = "macos") {
+                    ("Bring in macOS's screenshots and recordings", format!("Moves new ones here from {from}, where macOS saves them, once they're finished (only the screenshots and screen recordings macOS made, nothing else there)"))
+                } else {
+                    ("Bring in the desktop's screenshots", format!("Moves new ones here from {from}, where the desktop's screenshot tool saves them"))
+                };
                 let mut on = self.get(options::BRING_IN_SCREENSHOTS);
                 if row(ui, title, &detail, |ui| theme::switch(ui, &mut on, title)).changed() {
                     self.set(options::BRING_IN_SCREENSHOTS.name, on as u32);
@@ -715,6 +746,13 @@ impl SettingsApp {
                     }
                 }
             });
+            // Why it's "Download" rather than "Install" here.
+            #[cfg(target_os = "macos")]
+            if matches!(self.update, UpdateCheck::Done(Ok(Some(_)))) && matches!(self.installing, Installing::Idle) && !self.env.can_install_update() {
+                if let Some(why) = self.env.why_no_update() {
+                    ui.label(RichText::new(why).color(theme::palette(ui).muted));
+                }
+            }
             if let Installing::Started(rx) = &self.installing {
                 if let Ok(result) = rx.try_recv() {
                     if !cfg!(windows) {
@@ -722,6 +760,10 @@ impl SettingsApp {
                             Ok(()) => "Installed. Restart RSnip to use the new version.".into(),
                             Err(e) => format!("Couldn't install the update: {e}"),
                         });
+                    }
+                    #[cfg(target_os = "macos")]
+                    if result.is_ok() && self.env.ad_hoc_signed() {
+                        self.note = Some(format!("Installed. Restart RSnip to use the new version. {}", super::PERMISSIONS_AGAIN));
                     }
                     self.restart_tray = !cfg!(windows) && result.is_ok() && self.get(options::RUN_IN_BACKGROUND);
                     self.installing = Installing::Done(result);

@@ -4,6 +4,7 @@
 //! monitor, or else from the kernel's list.
 
 use std::io::Read;
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -127,7 +128,9 @@ pub fn capture(device: Option<&str>, sink: &Sink) -> Result<(), String> {
 fn run(source: &str, sink: &Sink) -> Result<(), String> {
     let mut command = Command::new("gst-launch-1.0");
     command.args(pipeline(source)).env("LC_ALL", "C").env_remove("LANGUAGE").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    // It goes with the bubble, which the recorder kills: else it would keep the camera on.
+    // It goes with the bubble, which the recorder kills: else it would keep the camera on. Only
+    // Linux can ask for that.
+    #[cfg(target_os = "linux")]
     unsafe {
         command.pre_exec(|| {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);

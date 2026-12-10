@@ -1,7 +1,8 @@
-//! Saving a recording in the other format: an MP4 as a GIF, a GIF as an MP4. Frames come from the
-//! player's own decoders (`decode`), are taken at a steady rate, and go to RSnip's GIF writer or to
-//! an H.264 encoder: Media Foundation's on Windows (`encode::Mp4`, as recordings are made), and on
-//! Linux GStreamer's, through the pipeline recordings use (`recorder::mp4_from_frames`).
+//! Saving a recording in the other format: an MP4 (or a QuickTime movie, on macOS) as a GIF, a GIF
+//! as an MP4. Frames come from the player's own decoders (`decode`), are taken at a steady rate,
+//! and go to RSnip's GIF writer or to an H.264 encoder: Media Foundation's on Windows (`encode::Mp4`, as recordings are made), on
+//! Linux GStreamer's, through the pipeline recordings use (`recorder::mp4_from_frames`), and on
+//! macOS AVFoundation's (`mac::encode`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -23,10 +24,11 @@ pub const MP4_FPS: u32 = 30;
 /// About the biggest H.264 encoders all take.
 const MP4_MAX: (u32, u32) = (3840, 2160);
 
-/// What a recording of `kind` is saved as: an MP4 as a GIF, and a GIF as an MP4.
+/// What a recording of `kind` is saved as: an MP4 (or macOS's QuickTime movie) as a GIF, and a
+/// GIF as an MP4.
 pub fn target(kind: Kind) -> Option<Kind> {
     match kind {
-        Kind::Mp4 => Some(Kind::Gif),
+        Kind::Mp4 | Kind::Mov => Some(Kind::Gif),
         Kind::Gif => Some(Kind::Mp4),
         // Linux's WebMs have no size known without decoding them all.
         Kind::WebM => None,
@@ -39,6 +41,7 @@ impl Kind {
             Kind::Mp4 => "MP4",
             Kind::Gif => "GIF",
             Kind::WebM => "WebM",
+            Kind::Mov => "MOV",
         }
     }
 
@@ -47,6 +50,7 @@ impl Kind {
             Kind::Mp4 => "mp4",
             Kind::Gif => "gif",
             Kind::WebM => "webm",
+            Kind::Mov => "mov",
         }
     }
 }
@@ -203,7 +207,7 @@ impl Mp4Out {
 }
 
 /// An MP4 written frame by frame: raw frames into a GStreamer that encodes them as a recording is.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 struct Mp4Out {
     child: std::process::Child,
     frames: Option<std::process::ChildStdin>,
@@ -212,7 +216,7 @@ struct Mp4Out {
     size: (u32, u32),
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Mp4Out {
     fn create(dst: &Path, size: (u32, u32)) -> Result<Mp4Out, String> {
         use std::process::{Command, Stdio};
@@ -267,13 +271,44 @@ impl Mp4Out {
 }
 
 /// Stopped before its input ends, which would finish the file after `convert` has removed it.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Drop for Mp4Out {
     fn drop(&mut self) {
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+/// An MP4 written frame by frame on macOS, through AVFoundation's H.264 encoder (`mac::encode`).
+#[cfg(target_os = "macos")]
+struct Mp4Out {
+    encoder: crate::mac::encode::Mp4,
+}
+
+#[cfg(target_os = "macos")]
+impl Mp4Out {
+    fn create(dst: &Path, (width, height): (u32, u32)) -> Result<Mp4Out, String> {
+        use crate::mac::encode::{Mp4, Pace};
+        Ok(Mp4Out { encoder: Mp4::new(dst, width, height, MP4_FPS, false, false, Pace::Offline)? })
+    }
+
+    fn frame(&mut self, image: &ColorImage, at: Duration, same: bool) -> Result<(), String> {
+        // A frame still on screen goes in again as the encoder has it, not copied again.
+        if same {
+            return self.encoder.repeat(at);
+        }
+        self.encoder.frame(image.as_raw(), image.size[0] as u32, image.size[1] as u32, at)
+    }
+
+    fn finish(self) -> Result<(), String> {
+        self.encoder.finish()
+    }
+
+    /// Stops without a finished file (which `convert` removes).
+    fn abandon(self) {
+        self.encoder.abandon();
     }
 }
 
@@ -398,7 +433,13 @@ mod tests {
             }
             mp4.finish()
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            crate::mac::encode::tests::write(path, (width, height), 30, seconds, false, false)?;
+            // Decoding it needs the player's AVFoundation decoder too.
+            super::super::can_play(path)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let pipeline = format!(
                 "videotestsrc pattern=ball num-buffers={} ! video/x-raw,width={width},height={height},framerate=30/1 ! videoconvert ! x264enc key-int-max=30 ! h264parse ! mp4mux ! filesink",
@@ -467,6 +508,30 @@ mod tests {
         let (_, delays) = gif_frames(&part);
         assert!(delays.len().abs_diff(12) <= 1, "{}", delays.len());
         assert_eq!(super::super::info(&part).duration, Some(Duration::from_secs(1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One of macOS's own screen recordings, a QuickTime movie with gaps where the screen was
+    /// still, saved as a GIF as an MP4 is: at its size, as long as it, each frame for as long as
+    /// it's on screen.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saves_a_quicktime_movie_as_a_gif() {
+        let dir = temp_dir("mov-gif");
+        let src = dir.join("Screen Recording 2026-11-28 at 10.16.00.mov");
+        crate::mac::encode::tests::write_beeping(&src, (160, 120), 30, 3, false, |i| i % 3 != 0).unwrap();
+        assert_eq!(Kind::of(&src).and_then(target), Some(Kind::Gif));
+
+        let dst = converted_path(&src, Kind::Gif);
+        assert_eq!(dst.file_name().unwrap(), "Screen Recording 2026-11-28 at 10.16.00.gif");
+        assert_eq!(convert(&src, &dst, Duration::ZERO, Duration::from_secs(3), &AtomicBool::new(false), &mut |_| {}), Ok(true));
+        let (size, delays) = gif_frames(&dst);
+        assert_eq!(size, (160, 120));
+        let length: u32 = delays.iter().map(|&d| d as u32).sum();
+        assert!(length.abs_diff(300) <= 9, "as long as the recording: {length} hundredths");
+        // A frame every tenth of a second, each one GIF frame (shown for one tick at 12 a second,
+        // or two).
+        assert!(delays.len().abs_diff(30) <= 1 && delays.iter().all(|&d| (8..=17).contains(&d)), "{delays:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -550,7 +615,11 @@ mod tests {
         // Taken as soon as it starts.
         let job = Converting::start(&src, Duration::ZERO, Duration::from_secs(2), None).unwrap();
         job.cancel();
-        assert_eq!(wait(&job), Ok(None));
+        match wait(&job) {
+            // Without an H.264 encoder it fails before it sees it was stopped.
+            Err(e) if e.contains("encoder") || e.contains("GStreamer") => return crate::testing::skipped(e),
+            stopped => assert_eq!(stopped, Ok(None)),
+        }
         let working = dir.join(".rsnip").join("Recording.mp4");
         assert!(!dir.join("Recording.mp4").exists() && !working.exists(), "nothing left behind");
 

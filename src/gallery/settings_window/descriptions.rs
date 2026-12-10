@@ -193,7 +193,13 @@ impl SettingsApp {
                 forget = ui.add_enabled(!busy, egui::Button::new("Forget")).on_hover_text("Delete the saved key").clicked();
             }
         });
-        let store = if cfg!(windows) { "Windows' Credential Manager" } else { "the desktop's keyring" };
+        let store = if cfg!(windows) {
+            "Windows' Credential Manager"
+        } else if cfg!(target_os = "macos") {
+            "the Keychain"
+        } else {
+            "the desktop's keyring"
+        };
         let state = if saved { "A key is saved" } else { "No key is saved" };
         ui.label(RichText::new(format!("{state}. Get one at {}. It's kept in {store}, never in RSnip's settings.", provider.keys_page())).small().color(muted));
         if let Some(problem) = &self.describe.problem {

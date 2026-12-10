@@ -36,13 +36,18 @@ pub struct Env {
     pub check_updates: bool,
     /// This system has the tray app, with its capture, shortcut and startup options (Windows).
     pub tray_app: bool,
+    /// Shortcuts are recorded in Settings for the menu-bar icon, which holds them (macOS).
+    pub mac_shortcuts: bool,
+    /// Where Settings and the menu-bar icon pass a key that's already a shortcut while a new one is
+    /// recorded (macOS: see `shortcuts::mac::Relay`).
+    pub key_relay_dir: PathBuf,
     /// Scrolling captures can be taken: on Windows, and on Linux on an X11 desktop.
     pub scroll_capture: bool,
     /// This build's version (a fixed one in the sandbox, so snapshots survive version bumps).
     pub version: Version,
     /// The player plays recordings' sound through the speakers (not in the sandbox).
     pub play_sound: bool,
-    /// Text recognition for search, where the system has it (Windows, or Tesseract elsewhere).
+    /// Text recognition for search, where the system has it (Windows' own, Vision on macOS, or Tesseract on Linux).
     pub ocr: Option<Ocr>,
     /// The same, word by word, for copying text out of an image.
     pub read_words: Option<ReadWords>,
@@ -168,7 +173,7 @@ pub struct Sandbox {
     pub copied: Option<String>,
     /// The files last put on the clipboard, which pasting a picture looks through.
     pub copied_files: Vec<PathBuf>,
-    /// A picture on the clipboard, as another app would have copied it, for pasting.
+    /// A picture on the clipboard, as another app (or a pin) would have copied it, for pasting.
     pub clipboard_image: Option<RgbaImage>,
     /// Files, folders and links opened in other apps.
     pub opened: Vec<PathBuf>,
@@ -233,6 +238,8 @@ impl Env {
             request_file: request_file(),
             check_updates: cfg!(not(windows)) && crate::options::CHECK_UPDATES.read(platform::setting),
             tray_app: cfg!(windows),
+            mac_shortcuts: cfg!(target_os = "macos"),
+            key_relay_dir: key_relay_dir(),
             scroll_capture: scrolls(),
             version: Version::current(),
             play_sound: true,
@@ -262,9 +269,11 @@ impl Env {
             crash_dir: dir.join("crashes"),
             history_file: dir.join("push-history.jsonl"),
             settings_request_file: dir.join("settings-request.txt"),
+            key_relay_dir: dir.clone(),
             dir,
             check_updates: false,
             tray_app: cfg!(windows),
+            mac_shortcuts: false,
             scroll_capture: cfg!(windows),
             version: Version::new(1, 2, 3),
             play_sound: false,
@@ -335,12 +344,15 @@ impl Env {
         let previous = match (&self.sandbox, remembered) {
             (_, Some(dir)) => Some(dir),
             (Some(_), None) => None,
+            // On macOS that's where macOS saves its own screenshots, never RSnip's (see `screenshots_dir`).
+            (None, None) if cfg!(target_os = "macos") => None,
             (None, None) => Some(platform::legacy_save_folder()).filter(|d| crate::options::saved_to_by_rsnip(d)),
         };
         previous.filter(|d| *d != self.dir)
     }
 
-    /// Where the desktop's own screenshot tool saves, when screenshots come from it (Linux).
+    /// Where the desktop's own screenshot tool saves, when screenshots come from it (Linux), or
+    /// where macOS saves its own screenshots and screen recordings.
     pub fn desktop_screenshots(&self) -> Option<PathBuf> {
         match &self.sandbox {
             Some(s) => s.borrow().desktop_screenshots.clone(),
@@ -349,8 +361,8 @@ impl Env {
         }
     }
 
-    /// Moves new screenshots from the desktop's screenshot tool into this folder, if it's another
-    /// (Linux; see `bring_in`); how many moved.
+    /// Moves new screenshots from the desktop's screenshot tool (or macOS's screenshots and screen
+    /// recordings) into this folder, if it's another (see `bring_in`); how many moved.
     #[cfg(not(windows))]
     pub fn bring_in_screenshots(&self) -> usize {
         let Some(from) = self.desktop_screenshots() else { return 0 };
@@ -701,6 +713,18 @@ impl Env {
         Ok(files.iter().find_map(|file| super::read_picture(file)))
     }
 
+    /// Puts a picture on the clipboard (a pin's; the editor copies through `platform::copy_image`).
+    #[cfg(any(target_os = "macos", test))]
+    pub fn copy_image(&self, img: &RgbaImage) -> Result<(), String> {
+        match &self.sandbox {
+            Some(s) => {
+                s.borrow_mut().clipboard_image = Some(img.clone());
+                Ok(())
+            }
+            None => platform::copy_image(img),
+        }
+    }
+
     /// Puts files on the clipboard, to paste into a folder, chat or email.
     pub fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String> {
         match &self.sandbox {
@@ -1027,9 +1051,29 @@ impl Env {
             Some(s) => s.borrow().can_install,
             #[cfg(windows)]
             None => self.tray_app && platform::installed() && platform::tray_running(),
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             None => platform::package().is_some(),
+            // In RSnip.app, where it can replace it (see `platform::app_install`).
+            #[cfg(target_os = "macos")]
+            None => platform::replaceable_app().is_some(),
         }
+    }
+
+    /// Why this copy can't install an update itself, and what to do instead (macOS; Settings says
+    /// so beside "Download").
+    #[cfg(target_os = "macos")]
+    pub fn why_no_update(&self) -> Option<String> {
+        match &self.sandbox {
+            Some(_) => None,
+            None => platform::app_install().why_not(),
+        }
+    }
+
+    /// This copy is signed ad hoc, so macOS takes an update for a new app and asks for its
+    /// permissions again (macOS; see `platform::ad_hoc_signed`).
+    #[cfg(target_os = "macos")]
+    pub fn ad_hoc_signed(&self) -> bool {
+        self.sandbox.is_none() && platform::ad_hoc_signed()
     }
 
     /// Installs `release`; the answer arrives on the channel once it's installed (Linux) or handed
@@ -1041,11 +1085,20 @@ impl Env {
             let _ = tx.send(Ok(()));
             return rx;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         if let Some(package) = platform::package() {
             let (ctx, release) = (ctx.clone(), release.clone());
             std::thread::spawn(move || {
                 let _ = tx.send(crate::update::package::install(&release, package));
+                ctx.request_repaint();
+            });
+        }
+        // macOS: over RSnip.app, which the library then restarts into, as on Linux.
+        #[cfg(target_os = "macos")]
+        {
+            let (ctx, release) = (ctx.clone(), release.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(platform::install_app_update(&release));
                 ctx.request_repaint();
             });
         }
@@ -1130,11 +1183,20 @@ pub fn request_file() -> PathBuf {
     return std::env::temp_dir().join("rsnip-gallery-request.txt");
 }
 
-/// Whether a window can be scrolled and captured here: on Windows, and on an X11 desktop (on
+/// RSnip's runtime folder, where Settings → Shortcuts and the menu-bar icon pass keys on macOS;
+/// nowhere elsewhere.
+fn key_relay_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    return platform::runtime_dir();
+    #[cfg(not(target_os = "macos"))]
+    return PathBuf::new();
+}
+
+/// Whether a window can be scrolled and captured here: on Windows, macOS, and an X11 desktop (on
 /// Wayland an app can't scroll another's windows).
 fn scrolls() -> bool {
     #[cfg(not(windows))]
-    return super::screenshot::x11();
+    return super::screenshot::scrolls();
     #[cfg(windows)]
     return true;
 }

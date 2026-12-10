@@ -802,7 +802,10 @@ pub(super) struct XServer(Child);
 
 impl XServer {
     pub(super) fn start(display: u32) -> XServer {
-        let server = Command::new("Xvfb").args([format!(":{display}"), "-nolisten".into(), "tcp".into()]).stderr(Stdio::null()).spawn().expect("couldn't start Xvfb");
+        // `-noreset`: an X server starts afresh when its last client goes, closing the connection of
+        // one that comes just then (as a test's next step does, after one that only looked).
+        let args = [format!(":{display}"), "-nolisten".into(), "tcp".into(), "-noreset".into()];
+        let server = Command::new("Xvfb").args(args).stderr(Stdio::null()).spawn().expect("couldn't start Xvfb");
         std::env::set_var("DISPLAY", format!(":{display}"));
         std::env::remove_var("WAYLAND_DISPLAY");
         wait_for(|| Path::new(&format!("/tmp/.X11-unix/X{display}")).exists(), "the X server");

@@ -92,6 +92,85 @@ jobs:
           tar -czf "rsnip-$GITHUB_REF_NAME-linux-x64.tar.gz" -C dist rsnip
           gh release upload "$GITHUB_REF_NAME" "rsnip-$GITHUB_REF_NAME-linux-x64.tar.gz" target/debian/*.deb target/generate-rpm/*.rpm
 
+  # RSnip.app for Apple Silicon Macs: a disk image for people, and a zip of the app for RSnip's
+  # updater (installer/macos/build.sh, checked by ci/test-macos-app.sh).
+  #
+  # Without secrets it's signed ad hoc, and macOS asks for the permissions again after each update.
+  # These Actions secrets, when set, sign and notarize it instead:
+  #   MACOS_CERTIFICATE_P12        a code-signing certificate and its key, as a base64 .p12: a
+  #                                Developer ID Application certificate, or one of your own (a
+  #                                self-signed one keeps the permissions across updates too, but
+  #                                Gatekeeper still warns on first open, and it can't be notarized)
+  #   MACOS_CERTIFICATE_PASSWORD   the .p12's password
+  #   MACOS_NOTARY_APPLE_ID        notarizes with this Apple ID (Developer ID only),
+  #   MACOS_NOTARY_TEAM_ID         its team,
+  #   MACOS_NOTARY_PASSWORD        and an app-specific password for it (appleid.apple.com)
+  macos:
+    needs: release
+    runs-on: macos-15
+    env:
+      # Secrets can't be tested in `if:`, so the steps test these instead.
+      HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.MACOS_NOTARY_APPLE_ID != '' && secrets.MACOS_NOTARY_TEAM_ID != '' && secrets.MACOS_NOTARY_PASSWORD != '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      # Into a keychain of its own, made for this job and deleted at the end; build.sh signs with
+      # the identity it holds.
+      - name: Import the signing certificate
+        if: env.HAS_CERTIFICATE == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          # Lets codesign use the key without a dialog.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # Not `-v`: that lists only trusted identities, which a self-signed certificate isn't
+          # here, though codesign signs with it all the same.
+          identity=$(security find-identity -p codesigning "$keychain" | awk '/^ *1\)/ { print $2; exit }')
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no code-signing identity"
+            exit 1
+          fi
+          echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+      - run: installer/macos/build.sh target/release/rsnip
+      # Apple checks the disk image and the app in it; the tickets are then stapled to both, so
+      # Gatekeeper needn't ask Apple when they're opened, and the zip is made again with the
+      # stapled app.
+      - name: Notarize
+        if: env.HAS_CERTIFICATE == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+        run: |
+          dmg="target/macos/rsnip-$GITHUB_REF_NAME-macos-arm64.dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$MACOS_NOTARY_APPLE_ID" --team-id "$MACOS_NOTARY_TEAM_ID" --password "$MACOS_NOTARY_PASSWORD" --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler staple target/macos/RSnip.app
+          installer/macos/build.sh --zip
+      - run: ci/test-macos-app.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "target/macos/rsnip-$GITHUB_REF_NAME-macos-arm64.dmg" "target/macos/rsnip-$GITHUB_REF_NAME-macos-arm64.zip"
+      - name: Delete the signing keychain
+        if: always() && env.KEYCHAIN != ''
+        run: security delete-keychain "$KEYCHAIN"
+
   # Updates the previous release to this one with `rsnip --update`, as users' copies will.
   update:
     needs: release
@@ -106,9 +185,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # Once a release is out in full, its candidates' pages only clutter the list of releases: they're
-  # deleted, and their tags kept (the release notes and links to their commits still work).
+  # deleted, and their tags kept (the release notes and links to their commits still work). "In
+  # full" is every job above having succeeded: if one fails (a platform's files weren't uploaded,
+  # say), this job is skipped and the candidates stay. Each of them runs for a release like this
+  # (`update` has the same condition as this job), so none is skipped where this one should run.
   candidates:
-    needs: [linux, update]
+    needs: [linux, macos, update]
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     steps:

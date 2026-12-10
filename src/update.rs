@@ -7,6 +7,9 @@ const LATEST: &str = "https://api.github.com/repos/dhiorns15/rust-screenshot/rel
 const RECENT: &str = "https://api.github.com/repos/dhiorns15/rust-screenshot/releases?per_page=20";
 /// How the installer is named among a release's downloads.
 const INSTALLER_SUFFIX: &str = "-windows-x64-setup.exe";
+/// How the zip of the macOS app is named among a release's downloads (the disk image is for people).
+#[cfg(target_os = "macos")]
+const APP_SUFFIX: &str = "-macos-arm64.zip";
 
 /// A version: x.y.z, or release candidate N of it (x.y.z-rcN), which comes before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,10 +86,13 @@ pub struct Release {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub installer: Option<Download>,
     /// The Linux packages.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     pub deb: Option<Download>,
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     pub rpm: Option<Download>,
+    /// The macOS app, zipped (see installer/macos/build.sh).
+    #[cfg(target_os = "macos")]
+    pub app: Option<Download>,
 }
 
 #[derive(Clone, Debug)]
@@ -120,7 +126,7 @@ fn release(v: &serde_json::Value) -> Result<Release, String> {
             sha256: a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase),
         })
     };
-    Ok(Release { version, page, installer: asset(INSTALLER_SUFFIX), deb: asset("_amd64.deb"), rpm: asset(".x86_64.rpm") })
+    Ok(Release { version, page, installer: asset(INSTALLER_SUFFIX), deb: asset("_amd64.deb"), rpm: asset(".x86_64.rpm"), #[cfg(target_os = "macos")] app: asset(APP_SUFFIX) })
 }
 
 /// A download's SHA-256, as GitHub reports it: lowercase hex.
@@ -328,6 +334,8 @@ mod install {
 /// RSnip's background icon to quit first (installer/linux/package/debian/prerm); the library then
 /// restarts into the new version (`--restart`, see `gallery`).
 #[cfg(not(windows))]
+// Built and tested on macOS too, which installs updates as `app` does instead.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub mod package {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -337,6 +345,7 @@ pub mod package {
 
     /// How this copy was installed, so an update is installed the same way.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub enum Package {
         Deb,
         Rpm,
@@ -529,6 +538,9 @@ pub mod package {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub mod app;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,6 +622,29 @@ mod tests {
         assert!(parse(br#"{"tag_name": "v0.3.0", "assets": []}"#).unwrap().installer.is_none());
         assert!(parse(br#"{"message": "Not Found"}"#).is_err());
         assert!(parse(b"<html>").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn picks_the_zip_of_the_macos_app() {
+        let release = r#"{
+            "tag_name": "v0.11.0-rc1",
+            "html_url": "https://github.com/dhiorns15/rust-screenshot/releases/tag/v0.11.0-rc1",
+            "assets": [
+                {"name": "rsnip-v0.11.0-rc1-windows-x64-setup.exe", "browser_download_url": "https://example.com/setup", "digest": "sha256:AA"},
+                {"name": "rsnip_0.11.0~rc1-1_amd64.deb", "browser_download_url": "https://example.com/deb", "digest": "sha256:bb"},
+                {"name": "rsnip-0.11.0~rc1-1.x86_64.rpm", "browser_download_url": "https://example.com/rpm", "digest": "sha256:cc"},
+                {"name": "rsnip-v0.11.0-rc1-macos-arm64.dmg", "browser_download_url": "https://example.com/dmg", "digest": "sha256:dd"},
+                {"name": "rsnip-v0.11.0-rc1-macos-arm64.zip", "browser_download_url": "https://example.com/zip", "digest": "sha256:EE"}
+            ]
+        }"#;
+        let r = parse(release.as_bytes()).unwrap();
+        let app = r.app.unwrap();
+        assert_eq!((app.url.as_str(), app.sha256.as_deref()), ("https://example.com/zip", Some("ee")), "the zip, not the disk image");
+        let (installer, deb, rpm) = (r.installer.unwrap(), r.deb.unwrap(), r.rpm.unwrap());
+        assert_eq!((installer.url.as_str(), installer.sha256.as_deref()), ("https://example.com/setup", Some("aa")));
+        assert_eq!((deb.url.as_str(), rpm.url.as_str()), ("https://example.com/deb", "https://example.com/rpm"));
+        assert!(parse(RELEASE.as_bytes()).unwrap().app.is_none(), "a release without one (0.10.0 and before)");
     }
 
     #[test]

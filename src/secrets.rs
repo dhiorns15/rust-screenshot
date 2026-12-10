@@ -1,6 +1,7 @@
 //! Passwords and keys for the places RSnip sends screenshots to, kept in the system's credential
-//! store (Credential Manager on Windows, the Secret Service on Linux: GNOME Keyring, KWallet, ...)
-//! so they never reach `settings.json` or the registry. Each belongs to a destination, by its id.
+//! store (Credential Manager on Windows, the Secret Service on Linux: GNOME Keyring, KWallet, ...;
+//! the Keychain on macOS) so they never reach `settings.json` or the registry. Each belongs to a
+//! destination, by its id.
 //! Nothing here prints or logs a secret, or puts one in an error.
 
 /// The secret saved for the destination `id`, if there is one. On Linux the keyring may ask the
@@ -172,7 +173,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use std::collections::HashMap;
     use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -355,12 +356,104 @@ mod imp {
     }
 }
 
+/// The Keychain on macOS: generic passwords in the login keychain, under the service "RSnip" with
+/// the destination's id as the account. An item belongs to the program that saved it, so another
+/// copy of RSnip (or this one rebuilt) has macOS ask the user before reading it.
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::sync::Mutex;
+
+    use security_framework::base::Error;
+    use security_framework::item::{update_item, ItemClass, ItemSearchOptions, ItemUpdateOptions};
+    use security_framework::os::macos::keychain::SecKeychain;
+    use security_framework::passwords::{delete_generic_password, generic_password, set_generic_password_options, PasswordOptions};
+
+    /// The service every item is saved under.
+    const SERVICE: &str = "RSnip";
+    // Security framework's results (SecBase.h).
+    const ITEM_NOT_FOUND: i32 = -25300;
+    const INTERACTION_NOT_ALLOWED: i32 = -25308;
+    const USER_CANCELED: i32 = -128;
+    const AUTH_FAILED: i32 = -25293;
+    const NO_KEYCHAIN: [i32; 2] = [-25294, -25307];
+    const NEEDS_ASKING: &str = "The Keychain needs you to allow RSnip to use the saved password. RSnip waits for that (Settings asks when it needs the password).";
+
+    /// Whether the Keychain may ask the user is one switch for the whole process, so calls take
+    /// turns with it.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    /// Runs `call` with the Keychain allowed to ask the user (to unlock it, or to let RSnip read
+    /// an item) only if `ask`.
+    fn with_asking<T>(ask: bool, call: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _quiet = if ask { None } else { Some(SecKeychain::disable_user_interaction()?) };
+        call()
+    }
+
+    /// What went wrong, in words.
+    fn failed(e: Error) -> String {
+        match e.code() {
+            INTERACTION_NOT_ALLOWED => NEEDS_ASKING.to_owned(),
+            USER_CANCELED => "Cancelled".to_owned(),
+            AUTH_FAILED => "The Keychain wasn't unlocked, or RSnip wasn't allowed to use the password".to_owned(),
+            code if NO_KEYCHAIN.contains(&code) => "There's no keychain to save passwords in. Keychain Access can make a login keychain.".to_owned(),
+            code => format!("The Keychain wouldn't save or read the password ({}, error {code})", e.message().unwrap_or_else(|| "no reason given".to_owned())),
+        }
+    }
+
+    pub fn get(id: &str, ask: bool) -> Result<Option<String>, String> {
+        match with_asking(ask, || generic_password(PasswordOptions::new_generic_password(SERVICE, id))) {
+            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| "The saved password isn't text".to_owned()),
+            Err(e) if e.code() == ITEM_NOT_FOUND => Ok(None),
+            // Not allowed to ask, the Keychain says it would have to (or, for an item another
+            // program saved, that it wasn't allowed).
+            Err(e) if !ask && [INTERACTION_NOT_ALLOWED, AUTH_FAILED].contains(&e.code()) => Err(NEEDS_ASKING.to_owned()),
+            Err(e) => Err(failed(e)),
+        }
+    }
+
+    /// Saves `secret`, replacing any, named "RSnip: `label`" in Keychain Access.
+    pub fn set(id: &str, label: &str, secret: &str) -> Result<(), String> {
+        let label = format!("RSnip: {label}");
+        let save = || {
+            let mut options = PasswordOptions::new_generic_password(SERVICE, id);
+            options.set_label(&label);
+            set_generic_password_options(secret.as_bytes(), options)
+        };
+        with_asking(true, || match save() {
+            // There's one already under another name (the destination was renamed), which the
+            // replacing looked for: it's renamed first, keeping its secret until the new one's in.
+            Err(e) if e.code() == ITEM_NOT_FOUND => {
+                let mut item = ItemSearchOptions::new();
+                item.class(ItemClass::generic_password()).service(SERVICE).account(id);
+                update_item(&item, ItemUpdateOptions::new().set_label(&label))?;
+                save()
+            }
+            result => result,
+        })
+        .map_err(failed)
+    }
+
+    pub fn delete(id: &str) -> Result<(), String> {
+        with_asking(true, || loop {
+            // One at a time, should there be more than one.
+            match delete_generic_password(SERVICE, id) {
+                Ok(()) => continue,
+                Err(e) if e.code() == ITEM_NOT_FOUND => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        })
+        .map_err(failed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Uses the real credential store (Credential Manager; on Linux a Secret Service with an
-    /// unlocked keyring), so `cargo test` leaves it out: `cargo test secrets -- --ignored`.
+    /// unlocked keyring; on macOS the login keychain, unlocked), so `cargo test` leaves it out:
+    /// `cargo test secrets -- --ignored`.
     #[test]
     #[ignore = "uses the real credential store"]
     fn keeps_a_secret_in_the_credential_store() {
@@ -381,6 +474,12 @@ mod tests {
         assert_eq!(get(&id), Ok(Some(longer)), "replaced whole");
         set(&id, "A test", "short").unwrap();
         assert_eq!(get(&id), Ok(Some("short".to_owned())), "with none of the longer one's parts");
+        // The Keychain finds an item to replace by its name too, which changes with the destination's.
+        #[cfg(target_os = "macos")]
+        {
+            set(&id, "A test, renamed", "renamed").unwrap();
+            assert_eq!(get_quietly(&id), Ok(Some("renamed".to_owned())), "replaced, and read without asking");
+        }
         delete(&id).unwrap();
         assert_eq!(get(&id), Ok(None), "gone");
         delete(&id).unwrap();

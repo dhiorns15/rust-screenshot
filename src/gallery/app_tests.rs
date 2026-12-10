@@ -175,7 +175,7 @@ fn export_menu_offers_what_this_system_supports() {
     settle(&mut h);
     assert!(h.query_by_label_contains("Save copy…").is_some());
     assert!(h.query_by_label_contains("Save copy as JPG").is_some());
-    assert_eq!(h.query_by_label_contains("Pin to screen").is_some(), cfg!(windows), "Windows only");
+    assert_eq!(h.query_by_label_contains("Pin to screen").is_some(), cfg!(any(windows, target_os = "macos")), "on Windows and macOS");
     h.get_by_label_contains("Copy as file").click();
     settle(&mut h);
     let copied = h.state().env.sandboxed().copied_files.clone();
@@ -783,6 +783,7 @@ fn the_gallery_has_the_right_click_menu() {
         assert!(shows(&h, item), "{item}");
     }
     assert!(h.query_by_label_contains("Push to").is_some());
+    assert_eq!(shows(&h, "Pin to screen"), cfg!(any(windows, target_os = "macos")), "on Windows and macOS");
     click(&mut h, "Show in folder");
     assert_eq!(h.state().env.sandboxed().shown_in_folder, [h.state().env.dir.join("Screenshot b.png")]);
 }
@@ -866,7 +867,7 @@ fn a_crash_since_last_time_is_mentioned_once() {
 
 #[test]
 fn a_new_version_is_installed_from_settings_where_it_can_be() {
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com/v99".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com/v99".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     for can_install in [true, false] {
         let mut h = harness(&format!("kittest-update-{can_install}"));
         h.state().env.sandboxed().can_install = can_install;
@@ -1021,7 +1022,7 @@ fn ctrl_c_ctrl_x_and_ctrl_v_copy_cut_and_paste_the_selected_annotation() {
     settle(&mut h);
     let copied = h.state().env.sandboxed().copied.clone();
     assert!(copied.as_deref().and_then(editor::shape_from_text).is_some(), "with Select, the box: {copied:?}");
-    assert!(shows(&h, "Copied the annotation: Ctrl+V pastes it"));
+    assert!(shows(&h, if cfg!(target_os = "macos") { "Copied the annotation: ⌘V pastes it" } else { "Copied the annotation: Ctrl+V pastes it" }));
 
     press_ctrl_v(&mut h, copied.clone());
     assert_eq!(annotations(&h).len(), 2, "pasted once, not again when V is let go of");
@@ -1038,7 +1039,7 @@ fn ctrl_c_ctrl_x_and_ctrl_v_copy_cut_and_paste_the_selected_annotation() {
     h.event(egui::Event::Cut);
     settle(&mut h);
     assert_eq!(annotations(&h).len(), 3, "the pasted box is cut");
-    assert!(shows(&h, "Cut the annotation: Ctrl+V pastes it"));
+    assert!(shows(&h, if cfg!(target_os = "macos") { "Cut the annotation: ⌘V pastes it" } else { "Cut the annotation: Ctrl+V pastes it" }));
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     settle(&mut h);
     assert_eq!(annotations(&h).len(), 4, "and the cut undone");
@@ -1162,6 +1163,58 @@ fn files_that_arent_pictures_are_left_out_when_dropped() {
     drop_files(&mut h, &[notes, picture]);
     assert_eq!(added(&h).len(), 1);
     assert!(h.state().status.as_ref().is_some_and(|(s, _)| s.ends_with("; 1 file wasn't a picture")), "{:?}", h.state().status);
+}
+
+/// Not on Windows, where the drag is real (OLE's, which waits for the mouse button).
+#[cfg(not(windows))]
+#[test]
+fn dragging_a_thumbnail_starts_a_drag_out_where_the_system_has_one() {
+    let mut h = harness("kittest-drag-out");
+    let at = rect_of(&h, "Screenshot b").center();
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    for dx in [10.0, 30.0, 60.0] {
+        h.hover_at(at + Vec2::new(dx, 0.0));
+        h.step();
+    }
+    let status = h.state().status.as_ref().map(|(text, _)| text.clone());
+    h.drop_at(at + Vec2::new(60.0, 0.0));
+    settle(&mut h);
+    // A test's thread isn't the main one, which macOS's drag needs; on Linux there's none.
+    #[cfg(target_os = "macos")]
+    assert_eq!(status.as_deref(), Some("Couldn't drag: AppKit isn't running on the main thread for it"));
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(status, None);
+    assert!(added(&h).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_drag_out_of_the_library_dropped_back_on_it_adds_nothing() {
+    use crate::mac::drag;
+    let mut h = harness("kittest-drag-back");
+    let ours = h.state().entries.iter().find(|e| e.name == "Screenshot b").unwrap().path.clone();
+    let other = picture_elsewhere("kittest-drag-back-from", "holiday.png", 30, 20);
+    drag::began(vec![ours.clone()]);
+    drop_files(&mut h, std::slice::from_ref(&ours));
+    assert!(added(&h).is_empty(), "nothing added while it's dragged");
+    assert!(h.state().status.is_none(), "or said: {:?}", h.state().status);
+
+    // Something else dropped meanwhile still goes in.
+    drop_files(&mut h, &[ours.clone(), other]);
+    assert_eq!(added(&h).len(), 1, "only the other");
+
+    // The drop that ends the drag reaches the library before AppKit says it's over.
+    h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(ours.clone())));
+    drag::finished();
+    settle(&mut h);
+    assert_eq!(added(&h).len(), 1, "the dragged file isn't added a second time");
+
+    // Once it's over, the same file dropped is added, as any other.
+    drop_files(&mut h, std::slice::from_ref(&ours));
+    assert_eq!(added(&h).len(), 2);
 }
 
 #[test]
@@ -1481,6 +1534,62 @@ fn recordings_play_in_the_library() {
     // Back to a screenshot: the editor again.
     click(&mut h, "Screenshot a");
     assert!(h.state().player.is_none() && h.state().editor.is_some());
+}
+
+/// macOS's own screen recordings (QuickTime movies) are listed with their first frame, play with
+/// their sound, say what they are, can be saved as GIFs, and are trimmed as MP4s are: the trimmed
+/// copy, a QuickTime movie too, opens and plays to its end in the library's player.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_screen_recordings_are_listed_played_and_trimmed() {
+    let dir = fixtures("kittest-mov");
+    let mov = dir.join("Screen Recording 2026-11-28 at 10.16.00.mov");
+    crate::mac::encode::tests::write(&mov, (320, 240), 30, 2, false, true).unwrap();
+    let env = Env::sandbox(dir);
+    let mut h = Harness::builder().with_size(SIZE).with_step_dt(1.0 / 60.0).build_eframe(move |cc| App::new(&cc.egui_ctx, env, None));
+    settle(&mut h);
+    wait_for_thumbs(&mut h);
+    let thumb = h.state().thumbs.get(&mov).map(|t| t.tex.size());
+    assert!(thumb.is_some_and(|[w, h]| (w as f32 / h as f32 - 4.0 / 3.0).abs() < 0.02), "its first frame, the recording's shape: {thumb:?}");
+
+    click(&mut h, "Screen Recording 2026-11-28 at 10.16.00");
+    assert!(h.state().player.as_ref().is_some_and(|p| p.path == mov) && h.state().editor.is_none(), "it plays in the viewer");
+    wait_for_frame(&mut h);
+    assert!(shows(&h, "0:00 / 0:02") && shows(&h, icon::SPEAKER_HIGH), "its length, and sound to mute");
+    assert!(shows(&h, "Save as GIF…") && !disabled(&h, "Save as GIF…"));
+
+    // From 0.5 s to 1.5 s: from the keyframe at the start, so the first 1.5 s.
+    let trim = format!("{} Trim", icon::SCISSORS);
+    assert!(!disabled(&h, &trim));
+    click(&mut h, &trim);
+    for (at, button) in [(500, "Start here"), (1500, "End here")] {
+        h.state_mut().player.as_mut().unwrap().seek(Duration::from_millis(at));
+        settle(&mut h);
+        click(&mut h, button);
+    }
+    click(&mut h, "Save trimmed copy");
+    let copy = mov.with_file_name("Screen Recording 2026-11-28 at 10.16.00 (trimmed).mov");
+    assert!(h.state().player.as_ref().is_some_and(|p| p.path == copy), "the copy opens");
+    assert!(h.state().status.as_ref().is_some_and(|(text, _)| text.contains("from the keyframe before the start")));
+    assert_eq!(&std::fs::read(&copy).unwrap()[4..12], b"ftypqt  ", "a QuickTime movie, as the original is");
+    let info = super::player::info(&copy);
+    assert!(info.sound && info.duration.is_some_and(|d| d.abs_diff(Duration::from_millis(1500)) < Duration::from_millis(1)), "{info:?}");
+    wait_for_frame(&mut h);
+    h.state_mut().player.as_mut().unwrap().play();
+    for _ in 0..600 {
+        settle(&mut h);
+        if !h.state().player.as_ref().unwrap().playing() {
+            break;
+        }
+    }
+    let player = h.state().player.as_ref().unwrap();
+    assert_eq!((player.playing(), player.position(), &player.error), (false, info.duration.unwrap(), &None), "it plays to its end");
+
+    click(&mut h, "Gallery");
+    click(&mut h, "Screen Recording 2026-11-28 at 10.16.00");
+    for text in ["MOV recording", "0:02, with sound", "320 × 240 px"] {
+        assert!(shows(&h, text), "{text:?}");
+    }
 }
 
 #[test]

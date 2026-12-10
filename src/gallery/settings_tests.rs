@@ -79,7 +79,14 @@ fn linux_capture_settings_are_saving_and_the_editor() {
     open(&mut h, Section::Capture);
     assert!(is_on(&h, "Save screenshots to the folder"));
     assert!(!is_on(&h, "Open the editor after capture"));
-    assert!(h.query_by_label("Show the magnifier").is_none() && h.query_by_label("Hide RSnip while capturing").is_none());
+    assert!(h.query_by_label("Hide RSnip while capturing").is_none());
+    // macOS's picker has a magnifier, Linux's none.
+    assert_eq!(h.query_by_role_and_label(eframe::egui::accesskit::Role::CheckBox, "Show the magnifier").is_some(), super::platform::MAGNIFIER);
+    if super::platform::MAGNIFIER {
+        assert!(is_on(&h, "Show the magnifier"), "on by default");
+        toggle(&mut h, "Show the magnifier");
+        assert_eq!(h.state().env.setting(options::SHOW_MAGNIFIER.name), Some(0));
+    }
 }
 
 #[test]
@@ -247,7 +254,7 @@ fn recording_has_a_sound_card_with_the_computer_and_a_microphone() {
     let mut h = settings("settings-sound", |_| {});
     open(&mut h, Section::Recording);
     assert!(is_on(&h, "Computer sound"), "on by default");
-    assert!(h.query_by_label_contains("What the computer plays").is_some());
+    assert!(h.query_by_label_contains(if cfg!(target_os = "macos") { "What the Mac plays" } else { "What the computer plays" }).is_some());
     assert!(!is_on(&h, "Microphone"), "off by default");
     assert!(h.query_by_value("Default microphone").is_none(), "no list until the microphone is on");
 
@@ -313,8 +320,13 @@ fn sound_devices_are_looked_for_in_the_background_and_again_when_a_list_opens() 
         env.set_setting(options::RECORD_MICROPHONE.name, 1);
     });
     open(&mut h, Section::Recording);
-    // A slow sound server doesn't hold up the window, which says it's looking meanwhile.
-    for looking in ["Looking for outputs…", "Looking for microphones…"] {
+    // A slow sound server doesn't hold up the window, which says it's looking meanwhile. A Mac has
+    // no outputs to choose from.
+    #[cfg(not(target_os = "macos"))]
+    let lists = ["Looking for outputs…", "Looking for microphones…"];
+    #[cfg(target_os = "macos")]
+    let lists = ["Looking for microphones…"];
+    for looking in lists {
         assert!(h.get_by_value(looking).accesskit_node().is_disabled(), "{looking}");
     }
     assert_eq!(h.state().env.sandboxed().sound_device_lookups.len(), 1, "one look for both lists");
@@ -338,6 +350,18 @@ fn sound_devices_are_looked_for_in_the_background_and_again_when_a_list_opens() 
     assert_eq!(h.state().env.text_setting(options::RECORD_MICROPHONE_DEVICE).as_deref(), Some("headset"));
 }
 
+/// macOS records what the Mac plays, whichever output it plays to: there's only the switch.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_macs_sound_is_only_switched_on_or_off() {
+    let mut h = settings("settings-mac-sound", |env| env.sandboxed().outputs = vec![SoundDevice { id: "speakers".into(), name: "Speakers".into() }]);
+    open(&mut h, Section::Recording);
+    assert!(is_on(&h, "Computer sound"));
+    assert!(h.query_by_label_contains("What the Mac plays").is_some());
+    assert!(h.query_by_value("Default output").is_none() && h.query_by_value("Looking for outputs…").is_none(), "no output to choose");
+}
+
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn the_computers_sound_can_come_from_a_chosen_output() {
     let outputs = ["Sonar - Media", "Headphones (Arctis Nova Pro Wireless)"].map(|name| SoundDevice { id: name.to_lowercase(), name: name.into() });
@@ -400,7 +424,7 @@ fn checks_for_updates_and_offers_the_new_version() {
     click(&mut h, "Check now");
     assert!(h.query_by_label_contains("You have the latest version").is_some());
 
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     h.state().env.sandboxed().latest = Some(release);
     click(&mut h, "Check now");
     assert!(h.query_by_label_contains("RSnip 99.0.0 is available").is_some());
@@ -420,7 +444,7 @@ fn release_candidates_are_opt_in() {
 fn installs_an_update_and_restarts_into_it() {
     let mut h = settings("settings-install", |env| env.sandboxed().can_install = true);
     open(&mut h, Section::Updates);
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     h.state().env.sandboxed().latest = Some(release);
     click(&mut h, "Check now");
     click(&mut h, "Install");
@@ -438,7 +462,7 @@ fn installs_an_update_and_restarts_into_it() {
 
 #[test]
 fn brings_the_background_icon_back_after_installing_an_update() {
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     let mut h = settings("settings-install-tray", |env| {
         env.tray_app = cfg!(windows);
         env.sandboxed().can_install = true;
@@ -458,7 +482,7 @@ fn brings_the_background_icon_back_after_installing_an_update() {
 
 #[test]
 fn another_launch_switches_the_open_window_to_its_section() {
-    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None };
+    let release = crate::update::Release { version: crate::update::Version::new(99, 0, 0), page: "https://example.com".into(), installer: None, deb: None, rpm: None, #[cfg(target_os = "macos")] app: None };
     let mut h = settings("settings-requests", |env| env.sandboxed().latest = Some(release));
     let request_file = h.state().env.settings_request_file.clone();
     let ask = |h: &mut Harness<SettingsApp>, request: &str| {
@@ -561,7 +585,7 @@ fn offers_to_move_whats_in_the_previous_folder() {
 
 #[test]
 fn brings_in_the_desktops_screenshots_when_theyre_elsewhere() {
-    let title = "Bring in the desktop's screenshots";
+    let title = if cfg!(target_os = "macos") { "Bring in macOS's screenshots and recordings" } else { "Bring in the desktop's screenshots" };
     let mut h = settings("settings-bring-in", |_| {});
     open(&mut h, Section::Library);
     assert!(h.query_by_label(title).is_none(), "screenshots don't come from the desktop's tool here");
@@ -571,8 +595,16 @@ fn brings_in_the_desktops_screenshots_when_theyre_elsewhere() {
         env.sandboxed().desktop_screenshots = Some(desktop);
     });
     open(&mut h, Section::Library);
+    if cfg!(target_os = "macos") {
+        // It moves files off the Desktop, so only once asked to.
+        assert!(!is_on(&h, title), "off unless turned on");
+        toggle(&mut h, title);
+    }
     assert!(is_on(&h, title), "on unless turned off");
     assert!(h.query_by_label_contains("from ~").is_some(), "says where from");
+    if cfg!(target_os = "macos") {
+        assert!(h.query_by_label_contains("only the screenshots and screen recordings macOS made").is_some(), "says what's moved");
+    }
     toggle(&mut h, title);
     assert!(!is_on(&h, title));
     assert_eq!(h.state().env.setting(options::BRING_IN_SCREENSHOTS.name), Some(0));
@@ -2040,4 +2072,187 @@ fn gnome_keeping_print_screen_too_and_shared_keys_are_flagged() {
     assert!(h.state().env.sandboxed().gsettings.screenshot_keys().is_empty());
     assert!(h.query_by_label_contains("GNOME also opens its own screenshot tool").is_none());
     assert!(h.state().env.sandboxed().gsettings.changes_to("custom0").is_empty());
+}
+
+// Settings → Shortcuts on macOS.
+
+/// The macOS page, with scrolling capture (so each action has its row, in order).
+fn mac_shortcuts(name: &str, setup: impl FnOnce(&mut Env)) -> Harness<'static, SettingsApp> {
+    let mut h = settings(name, |env| {
+        env.tray_app = false;
+        env.mac_shortcuts = true;
+        env.scroll_capture = true;
+        setup(env);
+    });
+    open(&mut h, Section::Shortcuts);
+    h
+}
+
+fn mac_table(h: &Harness<SettingsApp>) -> shortcuts::Table {
+    shortcuts::mac::load(|name| h.state().env.setting(name))
+}
+
+fn relay(h: &Harness<SettingsApp>) -> shortcuts::mac::Relay {
+    shortcuts::mac::Relay::new(h.state().env.key_relay_dir.clone())
+}
+
+fn waiting(h: &Harness<SettingsApp>) -> bool {
+    relay(h).waiting(std::time::SystemTime::now())
+}
+
+#[test]
+fn mac_shortcuts_are_recorded_here_and_all_stored() {
+    use eframe::egui::{Key, Modifiers};
+    use shortcuts::mac::{name, COMMAND, CONTROL, OPTION, REGION, SHIFT};
+    let mut h = mac_shortcuts("settings-shortcuts-mac", |_| {});
+    assert!(h.query_by_label(&name(REGION)).is_some(), "the default");
+    assert_eq!(h.get_all_by_label("None").count(), shortcuts::COUNT - 1);
+    assert!(h.query_by_label_contains("even with the library closed").is_some());
+    assert!(h.query_by_label_contains("Shift-Command-3, Shift-Command-4 and Shift-Command-5").is_some(), "macOS's own");
+    assert!(h.query_by_label_contains("isn't in the menu bar").is_none(), "it's running");
+    assert!(h.state().env.setting(Action::Region.setting()).is_none(), "nothing stored until something changes");
+
+    set_key(&mut h, Action::Full);
+    assert_eq!(note(&h).as_deref(), Some("Press the new shortcut for capture all screens (Esc cancels)."));
+    assert!(waiting(&h), "the icon hands over keys it holds");
+    // Shift only types: it waits for another.
+    press(&mut h, Key::A, Some(Key::A), Modifiers::SHIFT);
+    assert!(note(&h).is_some_and(|n| n.contains("typing")));
+    assert!(h.query_by_label("Press the keys…").is_some(), "still waiting");
+    press(&mut h, Key::F, Some(Key::F), Modifiers::MAC_CMD | Modifiers::ALT);
+    assert!(h.query_by_label("Press the keys…").is_none());
+    assert!(!waiting(&h), "done waiting");
+    let full = 0x46 | OPTION | COMMAND;
+    assert!(h.query_by_label(&name(full)).is_some());
+    assert_eq!(note(&h), Some(format!("{} now runs capture all screens.", name(full))));
+    assert_eq!(mac_table(&h), [REGION, full, 0, 0, 0, 0]);
+    for action in Action::ALL {
+        assert!(h.state().env.setting(action.setting()).is_some(), "{action:?} stored, so the default doesn't come back");
+    }
+
+    // The region's key, pressed where Shift makes 2 an @, goes to recording.
+    set_key(&mut h, Action::Record);
+    press(&mut h, Key::Quote, Some(Key::Num2), Modifiers::SHIFT | Modifiers::MAC_CMD);
+    assert_eq!(mac_table(&h), [0, full, 0, 0, REGION, 0]);
+    assert_eq!(note(&h), Some(format!("{} now runs record screen area, instead of capture region.", name(REGION))));
+
+    // A function key alone will do.
+    set_key(&mut h, Action::Text);
+    press(&mut h, Key::F5, Some(Key::F5), Modifiers::NONE);
+    set_key(&mut h, Action::Last);
+    press(&mut h, Key::ArrowLeft, Some(Key::ArrowLeft), Modifiers::CTRL | Modifiers::SHIFT);
+    assert_eq!(mac_table(&h), [0, full, 0x25 | CONTROL | SHIFT, 0, REGION, 0x74]);
+    assert!(h.query_by_label(&name(0x25 | CONTROL | SHIFT)).is_some() && h.query_by_label("F5").is_some());
+
+    // Esc cancels, leaving it as it was.
+    set_key(&mut h, Action::Last);
+    press(&mut h, Key::Escape, Some(Key::Escape), Modifiers::NONE);
+    assert!(h.query_by_label("Press the keys…").is_none());
+    assert_eq!(note(&h), None);
+    assert!(!waiting(&h));
+    assert_eq!(mac_table(&h)[Action::Last.index()], 0x25 | CONTROL | SHIFT);
+
+    h.get_all_by_label("Clear").nth(Action::Record.index()).unwrap().click();
+    settle(&mut h);
+    assert_eq!(mac_table(&h), [0, full, 0x25 | CONTROL | SHIFT, 0, 0, 0x74]);
+    assert_eq!(note(&h).as_deref(), Some("Record screen area has no shortcut now."));
+    for action in [Action::Full, Action::Last, Action::Text] {
+        h.get_all_by_label("Clear").nth(action.index()).unwrap().click();
+        settle(&mut h);
+    }
+    assert_eq!(mac_table(&h), [0; shortcuts::COUNT], "all cleared, and the default stays away");
+}
+
+#[test]
+fn a_key_thats_already_a_shortcut_comes_from_the_menu_bar_icon() {
+    let mut h = mac_shortcuts("settings-shortcuts-mac-relay", |_| {});
+    set_key(&mut h, Action::Full);
+    // Shift-Command-2 is the region's, so macOS gives it to the icon, which hands it over (see `tray_mac`).
+    assert!(relay(&h).hand_over(shortcuts::mac::REGION, std::time::SystemTime::now()));
+    settle(&mut h);
+    assert_eq!(mac_table(&h), [0, shortcuts::mac::REGION, 0, 0, 0, 0]);
+    assert_eq!(note(&h), Some(format!("{} now runs capture all screens, instead of capture region.", shortcuts::mac::name(shortcuts::mac::REGION))));
+    assert_eq!(relay(&h).take(), None, "taken");
+
+    // Cancelling, or going to another section, stops the icon handing keys over.
+    set_key(&mut h, Action::Text);
+    assert!(waiting(&h));
+    click(&mut h, "Cancel");
+    assert!(!waiting(&h));
+    set_key(&mut h, Action::Text);
+    open(&mut h, Section::General);
+    assert!(!waiting(&h));
+}
+
+#[test]
+fn mac_shortcuts_say_when_the_icon_isnt_running_and_leave_out_scrolling_without_it() {
+    let mut h = mac_shortcuts("settings-shortcuts-mac-stopped", |env| {
+        env.scroll_capture = false;
+        env.sandboxed().tray_running = false;
+    });
+    assert!(h.query_by_label("Scrolling capture").is_none());
+    assert!(h.query_by_label("Capture text (OCR)").is_some());
+    assert!(h.query_by_label_contains("isn't in the menu bar").is_some());
+    h.get_by_label_contains("Start RSnip").click();
+    settle(&mut h);
+    assert_eq!(h.state().env.sandboxed().trays_started, 1);
+}
+
+#[test]
+fn mac_shortcuts_warn_of_keys_macos_refused_the_icon() {
+    use eframe::egui::{Key, Modifiers};
+    use shortcuts::mac::{name, COMMAND, OPTION, REGION};
+    let mut h = mac_shortcuts("settings-shortcuts-mac-refused", |_| {});
+    let taken = |key| format!("{} is taken by another app or by macOS, so it doesn't run", name(key));
+    assert!(h.query_by_label_contains("is taken by another app").is_none(), "the icon held them all");
+
+    // Another app has Shift-Command-2; Option-Command-F was refused too, but isn't stored now.
+    let full = 0x46 | OPTION | COMMAND;
+    relay(&h).set_refused(&[REGION, full]);
+    settle(&mut h);
+    assert!(h.query_by_label(&format!("{} capture region: give it another key.", taken(REGION))).is_some());
+    assert!(h.query_by_label_contains(&taken(full)).is_none(), "a key no longer stored");
+
+    // Set for capture all screens, it's warned of there too, until the icon holds it.
+    set_key(&mut h, Action::Full);
+    press(&mut h, Key::F, Some(Key::F), Modifiers::MAC_CMD | Modifiers::ALT);
+    assert!(h.query_by_label(&format!("{} capture all screens: give it another key.", taken(full))).is_some());
+    relay(&h).set_refused(&[REGION]);
+    settle(&mut h);
+    assert!(h.query_by_label_contains(&taken(full)).is_none());
+    assert!(h.query_by_label_contains(&taken(REGION)).is_some());
+
+    // Without the icon, nothing it said lingers: the page says it isn't running instead.
+    h.state().env.sandboxed().tray_running = false;
+    settle(&mut h);
+    assert!(h.query_by_label_contains("is taken by another app").is_none());
+    assert!(h.query_by_label_contains("isn't in the menu bar").is_some());
+    h.state().env.sandboxed().tray_running = true;
+    relay(&h).set_refused(&[]);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("is taken by another app").is_none(), "it holds them all now");
+}
+
+#[test]
+fn every_mac_shortcuts_name_shows_in_the_settings_fonts() {
+    use eframe::egui::FontId;
+    use shortcuts::mac::{refusal, COMMAND, CONTROL, OPTION, SHIFT};
+    let h = mac_shortcuts("settings-shortcuts-mac-fonts", |_| {});
+    // In key caps (monospaced), and in the note above them.
+    let mut text: String = shortcuts::mac::KEYS.iter().map(|k| shortcuts::mac::name(k.0 | CONTROL | OPTION | SHIFT | COMMAND)).collect();
+    text.extend([refusal(0x41).unwrap(), refusal(0x41 | SHIFT).unwrap()]);
+    for font in [FontId::monospace(14.0), FontId::proportional(14.0)] {
+        let missing: Vec<char> = text.chars().filter(|&c| !h.ctx.fonts_mut(|f| f.has_glyph(&font, c))).collect();
+        assert!(missing.is_empty(), "{:?} lacks {missing:?}", font.family);
+    }
+}
+
+#[test]
+fn mac_shared_keys_are_flagged() {
+    let h = mac_shortcuts("settings-shortcuts-mac-shared", |env| {
+        // Edited by hand.
+        env.set_setting(Action::Region.setting(), shortcuts::mac::REGION);
+        env.set_setting(Action::Text.setting(), shortcuts::mac::REGION);
+    });
+    assert!(h.query_by_label(&format!("{} is set for both Capture region and capture text (ocr); only one of them will run.", shortcuts::mac::name(shortcuts::mac::REGION))).is_some());
 }

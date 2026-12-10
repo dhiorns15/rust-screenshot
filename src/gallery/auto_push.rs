@@ -147,7 +147,8 @@ fn run_once(tries: &mut Tries, now: SystemTime, notify: &dyn Fn(&str, &str)) {
                     push::history::record(&push::history::file(), &push::history::Entry::new(destination, file, true, Some(e.clone())));
                 }
                 if first && !waiting.is_empty() && options::NOTIFY.read(platform::setting) {
-                    notify(&format!("Pushes to {} are waiting for the keyring", destination.name), &e);
+                    let store = if cfg!(target_os = "macos") { "the Keychain" } else { "the keyring" };
+                    notify(&format!("Pushes to {} are waiting for {store}", destination.name), &e);
                 }
                 continue;
             }

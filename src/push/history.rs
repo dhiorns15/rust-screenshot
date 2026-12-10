@@ -46,7 +46,8 @@ impl Entry {
     }
 }
 
-/// `%LOCALAPPDATA%\RSnip\push-history.jsonl`, or `~/.local/state/rsnip/push-history.jsonl`.
+/// `%LOCALAPPDATA%\RSnip\push-history.jsonl`, or `~/.local/state/rsnip/push-history.jsonl` (on
+/// macOS in `~/Library/Application Support/RSnip`): beside the crash reports' folder.
 pub fn file() -> PathBuf {
     crate::crash::dir().with_file_name("push-history.jsonl")
 }

@@ -2,10 +2,10 @@
 
 [![CI](https://github.com/dhiorns15/rust-screenshot/actions/workflows/ci.yml/badge.svg)](https://github.com/dhiorns15/rust-screenshot/actions/workflows/ci.yml)
 
-A small, open-source, Snagit-style screenshot tool for Windows and Linux, written in Rust. On
-Windows it does everything below; on Linux it takes screenshots and recordings too, from the
-command line or a desktop shortcut, with a few things Windows-only (see
-[RSnip on Linux](docs/linux.md)).
+A small, open-source, Snagit-style screenshot tool for Windows, Linux and macOS, written in Rust.
+On Windows it does everything below; on Linux and macOS it takes screenshots and recordings too,
+from the command line, a shortcut or its icon, with a few things Windows-only (see
+[RSnip on Linux](docs/linux.md) and [RSnip on macOS](docs/macos.md)).
 
 ![RSnip's editor with a marked-up screenshot, and the library of screenshots beside it](docs/images/rsnip.png)
 
@@ -26,7 +26,7 @@ command line or a desktop shortcut, with a few things Windows-only (see
   emails, keys and card numbers for you. [More](docs/editor.md#tools)
 - **Copy text** from a screenshot: pick out the words and copy them, or what a QR code in it holds. [More](docs/editor.md#tools)
 - **Record** an area to MP4 or GIF, with the computer's sound, your microphone and your camera in
-  a round bubble on top, pause it (on Windows) to leave a stretch out, play it in the library with its sound, trim it to a new file without
+  a round bubble on top, pause it (on Windows and macOS) to leave a stretch out, play it in the library with its sound, trim it to a new file without
   re-encoding, and save an MP4 as a GIF or a GIF as an MP4. [More](docs/capturing.md#sound-in-recordings), [the camera](docs/capturing.md#camera-in-recordings)
   and [the player](docs/editor.md#recordings)
 - **Library and Gallery**: browse every screenshot, grouped by date (the groups fold away), and
@@ -39,9 +39,11 @@ command line or a desktop shortcut, with a few things Windows-only (see
   (ShareX `.sxcu` uploaders too), shrinking screenshots to a width you choose on the way. [More](docs/destinations.md)
 - **Updates** itself when you want it to: it says when a new version is out, and an installed copy
   can download, check and install it. [Settings](docs/settings.md)
-- **Windows and Linux**: Windows has everything; Linux has the library and editor, screenshots and
-  recording, and scrolling capture on X11. Pinning and dragging files out are Windows-only.
-  [RSnip on Linux](docs/linux.md)
+- **Windows, Linux and macOS**: Windows has everything; Linux has the library and editor,
+  screenshots and recording, and scrolling capture on X11; macOS has all that too, from an icon in
+  the menu bar, with pinning, dragging files out and pausing an MP4 recording as well, and lists,
+  plays and trims macOS's own `.mov` screen recordings. Linux has no pinning or dragging files out,
+  and can't pause a recording. [RSnip on Linux](docs/linux.md), [RSnip on macOS](docs/macos.md)
 
 ## Download
 
@@ -51,6 +53,8 @@ Get the [latest release](https://github.com/dhiorns15/rust-screenshot/releases/l
   `rsnip.exe` on its own (also in a zip). See [Installing on Windows](docs/windows.md).
 - **Linux** (x86-64): a `.deb`, an `.rpm` or `rsnip-vX.Y.Z-linux-x64.tar.gz`. See
   [Installing on Linux](docs/linux.md#installing-on-linux).
+- **macOS** (14 or later, Apple Silicon): `rsnip-vX.Y.Z-macos-arm64.dmg`. See
+  [Installing on macOS](docs/macos.md#installing-on-macos).
 
 ## Documentation
 
@@ -62,6 +66,7 @@ Get the [latest release](https://github.com/dhiorns15/rust-screenshot/releases/l
 - [Settings](docs/settings.md): each section of the Settings window, and crash reports
 - [Command line](docs/command-line.md): the `rsnip` options
 - [RSnip on Linux](docs/linux.md): what works, installing, screenshots and recording
+- [RSnip on macOS](docs/macos.md): what works, installing, permissions, screenshots and recording
 - [Troubleshooting](docs/troubleshooting.md)
 - [Building](docs/building.md): from source, the tests and releases
 

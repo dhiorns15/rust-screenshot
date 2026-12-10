@@ -1,5 +1,5 @@
-//! SFTP: runs the system's OpenSSH `sftp` (built into Windows 10 and 11, and on every Linux
-//! desktop) in batch mode, so it signs in with the user's own keys, ssh-agent and `~/.ssh/config`.
+//! SFTP: runs the system's OpenSSH `sftp` (built into Windows 10 and 11 and macOS, and on every
+//! Linux desktop) in batch mode, so it signs in with the user's own keys, ssh-agent and `~/.ssh/config`.
 //! RSnip never asks for or keeps an SSH password: a server that needs one fails the test, saying so.
 
 use std::io::Write;
@@ -88,7 +88,12 @@ fn run(s: &Server, batch: &str) -> Result<(), String> {
     Err(explain(&String::from_utf8_lossy(&out.stderr)))
 }
 
+/// What's said when there's no sftp to run.
+#[cfg(not(target_os = "macos"))]
 const MISSING: &str = "SFTP needs OpenSSH's sftp. On Windows: Settings → System → Optional features → OpenSSH Client; on Linux, the openssh-client package";
+/// macOS comes with sftp, in /usr/bin: it's missing only when that isn't on RSnip's PATH.
+#[cfg(target_os = "macos")]
+const MISSING: &str = "SFTP needs OpenSSH's sftp, which macOS has in /usr/bin, but that folder isn't on the PATH RSnip was started with";
 
 /// sftp's complaint, as advice where it's a usual one.
 fn explain(stderr: &str) -> String {

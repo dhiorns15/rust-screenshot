@@ -1,6 +1,6 @@
 //! The text recognised in an image, word by word with where each word is, so the editor's Copy
-//! text tool can select it. Windows' own engine reads it there; elsewhere Tesseract does, when it's
-//! installed.
+//! text tool can select it. Windows' own engine reads it there, Vision on macOS, and Tesseract on
+//! Linux, when it's installed.
 
 use eframe::egui::{vec2, Pos2, Rect};
 
@@ -27,7 +27,7 @@ pub fn text(words: &[Word]) -> String {
 
 /// Tesseract's word list (`tesseract image - tsv`), with each box scaled by `scale` (to undo
 /// enlarging the image for it).
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub fn from_tesseract_tsv(tsv: &str, scale: f32) -> Vec<Word> {
     let mut words = Vec::new();
     let mut last_line = None;

@@ -1,27 +1,46 @@
-//! RSnip in the background on Linux: an icon in the top bar or panel (a StatusNotifierItem, which
-//! Ubuntu's GNOME, KDE and most panels show) for recording the screen, scrolling captures (on X11)
-//! and opening the library, Settings and the screenshots folder, that stays when the library is
-//! closed. `rsnip --tray` runs it, and the library starts it (see `platform::start_tray`);
-//! `rsnip --tray-quit` or Settings stops it. `rsnip --record` asks it to record, and
-//! `rsnip --region` and the like to take a screenshot (see `screenshot`), starting it, without an
-//! icon if need be.
+//! RSnip in the background on Linux and macOS: an icon for recording the screen, scrolling
+//! captures (on X11 and macOS) and opening the library, Settings and the screenshots folder, that
+//! stays when the library is closed. On Linux it's in the top bar or panel (a StatusNotifierItem,
+//! which Ubuntu's GNOME, KDE and most panels show; see `tray_linux`), on macOS in the menu bar,
+//! where it holds RSnip's keyboard shortcuts too (see `tray_mac`). `rsnip --tray` runs it, and the
+//! library starts it (see `platform::start_tray`); `rsnip --tray-quit` or Settings stops it.
+//! `rsnip --record` asks it to record, and `rsnip --region` and the like to take a screenshot (see
+//! `screenshot`), starting it, without an icon if need be.
 
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "macos"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ksni::blocking::TrayMethods;
-use ksni::menu::{MenuItem, StandardItem};
-
+#[cfg(not(target_os = "macos"))]
 use super::pick_area::Purpose;
 use super::platform;
-use super::portal::{ScreenCast, Sources};
-use super::recorder::{self, Format, Recording};
+use super::recorder::{self, Recording};
 use super::screenshot::{self, Capture};
 use crate::options;
+
+#[cfg(target_os = "macos")]
+mod record_mac;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod record_linux;
+#[cfg(target_os = "macos")]
+mod tray_mac;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod tray_linux;
+
+// Each system's icon (`tray::spawn`, and the `tray::Handle` it gives) and way of starting a
+// recording (`record::begin`), under the same names for the loop they share.
+#[cfg(not(any(windows, target_os = "macos")))]
+use {record_linux as record, tray_linux as tray};
+#[cfg(target_os = "macos")]
+use {record_mac as record, tray_mac as tray};
+
+use record::begin;
 
 /// What the icon's menu, or another RSnip process, asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,7 +144,7 @@ fn ask(command: Command) {
 /// A recording under way, and the screen sharing it records.
 struct Active {
     recording: Recording,
-    _cast: ScreenCast,
+    _cast: record::Cast,
     /// The library was hidden for it.
     hid_library: bool,
 }
@@ -137,6 +156,12 @@ const TRAY_WAIT: Duration = Duration::from_secs(60);
 /// it's already running, or if this desktop has nowhere to show it. With it, it carries on (without
 /// the icon, if need be) until that's done, and stays only where it would have anyway.
 pub fn run(first: Option<Command>) {
+    // macOS's icon needs AppKit's events handled on the main thread: this goes on in a thread of
+    // its own beside them, returning when it has (see `tray_mac::beside_app`).
+    #[cfg(target_os = "macos")]
+    if tray::beside_app(move || run(first)) {
+        return;
+    }
     let wanted = options::RUN_IN_BACKGROUND.read(platform::setting);
     if (first.is_none() && !wanted) || !platform::claim_single_instance("Tray", "") {
         return;
@@ -148,10 +173,10 @@ pub fn run(first: Option<Command>) {
     let shown = Arc::new(AtomicBool::new(true));
     // The panel's tray may come after RSnip when you sign in (GNOME's AppIndicator extension, say),
     // or go and come back: the icon goes in it whenever it's there.
-    let mut icon = match (Icon { tx: tx.clone(), recording: false, shown: shown.clone(), scroll: screenshot::x11() }).assume_sni_available(true).spawn() {
+    let mut icon = match tray::spawn(tx.clone(), shown.clone(), screenshot::scrolls()) {
         Ok(handle) => Some(handle),
         Err(e) if first.is_none() => {
-            eprintln!("RSnip can't show an icon on this desktop ({e}). On GNOME, the AppIndicator extension adds them.");
+            eprintln!("RSnip can't show an icon on this desktop ({e}).{}", tray::HINT);
             return;
         }
         Err(_) => None,
@@ -181,13 +206,14 @@ pub fn run(first: Option<Command>) {
             waiting = false;
             stay = false;
             if let Some(icon) = icon.take() {
-                icon.shutdown().wait();
+                icon.shutdown();
             }
             if first.is_none() {
-                eprintln!("RSnip can't show an icon on this desktop: no tray took it in {} s. On GNOME, the AppIndicator extension adds them.", TRAY_WAIT.as_secs());
+                eprintln!("RSnip can't show an icon on this desktop: no tray took it in {} s.{}", TRAY_WAIT.as_secs(), tray::HINT);
             }
         }
-        // New screenshots from the desktop's screenshot tool, into RSnip's folder (see `bring_in`).
+        // New screenshots from the desktop's screenshot tool (or macOS's screenshots and screen
+        // recordings), into RSnip's folder (see `bring_in`).
         if brought_in.elapsed() >= Duration::from_secs(2) {
             brought_in = Instant::now();
             super::bring_in::run(&platform::legacy_save_folder(), &platform::screenshots_dir(), platform::setting, platform::set_setting);
@@ -215,7 +241,8 @@ pub fn run(first: Option<Command>) {
             Some(Command::RecordScreen) => active = start_recording(false),
             Some(Command::RecordArea) => active = start_recording(true),
             Some(Command::StopRecording) => finish(active.take()),
-            Some(Command::Capture(capture)) => holding |= screenshot::take(capture),
+            // macOS keeps what was copied itself, so there's nothing to stay for there.
+            Some(Command::Capture(capture)) => holding |= screenshot::take(capture) && !cfg!(target_os = "macos"),
             None => {}
         }
         // Stopped by the desktop (the shared window closed, say), or too long.
@@ -229,7 +256,7 @@ pub fn run(first: Option<Command>) {
             Some(icon) if icon.is_closed() => break,
             Some(icon) if shown_recording != active.is_some() => {
                 shown_recording = active.is_some();
-                icon.update(|i| i.recording = shown_recording);
+                icon.set_recording(shown_recording);
             }
             _ => {}
         }
@@ -238,7 +265,7 @@ pub fn run(first: Option<Command>) {
     if let Some(icon) = icon {
         // Quit may have come from the menu: let its reply reach the panel first.
         std::thread::sleep(Duration::from_millis(200));
-        icon.shutdown().wait();
+        icon.shutdown();
     }
 }
 
@@ -264,50 +291,21 @@ fn start_recording(area: bool) -> Option<Active> {
     }
 }
 
-/// The portal's picker, then RSnip's area picker if `area`, then the recording; `None` if the
-/// user cancelled.
-fn begin(area: bool) -> Result<Option<(Recording, ScreenCast)>, String> {
-    recorder::available()?;
-    let sources = if area { Sources::Screen } else { Sources::ScreenOrWindow };
-    let Some(cast) = ScreenCast::start(sources)? else { return Ok(None) };
-    let frame = recorder::snapshot(&cast)?;
-    let size = (frame.width(), frame.height());
-    let crop = if area {
-        let file = platform::runtime_dir().join(format!("area-{}.png", std::process::id()));
-        frame.save(&file).map_err(|e| e.to_string())?;
-        let picked = pick_area(&file, Purpose::Record);
-        let _ = std::fs::remove_file(&file);
-        match picked {
-            Some(a) if (a.width, a.height) == size => None,
-            Some(a) => Some(a),
-            None => return Ok(None),
-        }
-    } else {
-        None
-    };
-    let get = platform::setting;
-    // The microphone setting names a device, or is empty for the default one.
-    let microphone = options::RECORD_MICROPHONE.read(get).then(|| platform::text_setting(options::RECORD_MICROPHONE_DEVICE));
-    let sound = options::RECORD_SOUND.read(get).then(|| platform::text_setting(options::RECORD_SOUND_DEVICE));
-    let camera = options::RECORD_CAMERA.read(get).then(|| platform::text_setting(options::RECORD_CAMERA_DEVICE).filter(|d| !d.is_empty()));
-    let format = Format {
-        gif: options::RECORD_GIF.read(get),
-        hevc: options::RECORD_HEVC.read(get),
-        fps: options::RECORD_FPS.read(get),
-        sound,
-        microphone,
-        camera,
-    };
-    let recording = recorder::start(&cast, size, crop, format, &platform::screenshots_dir())?;
-    Ok(Some((recording, cast)))
-}
-
 /// Runs `rsnip --pick-area` on a frame of the screen.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn pick_area(frame: &Path, purpose: Purpose) -> Option<recorder::Area> {
     let out = std::process::Command::new(platform::program()).arg("--pick-area").arg(frame).arg(purpose.name()).output().ok()?;
     let numbers: Vec<u32> = String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|n| n.parse().ok()).collect();
     let [x, y, width, height] = numbers[..] else { return None };
     Some(recorder::Area { x, y, width, height })
+}
+
+/// Runs `rsnip --pick-area` as `request` says: on macOS, every display's frame at once (see
+/// `screenshot::pick_frozen`).
+#[cfg(target_os = "macos")]
+pub(super) fn pick(request: &super::pick_area::Request) -> Option<super::picking::Picked> {
+    let out = std::process::Command::new(platform::program()).arg("--pick-area").args(request.arguments()).output().ok()?;
+    super::picking::Picked::parse(&String::from_utf8_lossy(&out.stdout), request.frames.len())
 }
 
 /// Stops a recording, says where it went, and brings the library back.
@@ -337,6 +335,13 @@ pub(super) fn tell_library(request: &str) {
 }
 
 /// A desktop notification; nothing if the desktop has none.
+#[cfg(target_os = "macos")]
+pub(super) fn notify(summary: &str, body: &str) {
+    crate::mac::notify::show(summary, body);
+}
+
+/// A desktop notification; nothing if the desktop has none.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn notify(summary: &str, body: &str) {
     let Ok(conn) = zbus::blocking::Connection::session() else { return };
     let hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
@@ -347,110 +352,6 @@ pub(super) fn notify(summary: &str, body: &str) {
         "Notify",
         &("RSnip", 0u32, "rsnip", summary, body, Vec::<&str>::new(), hints, -1i32),
     );
-}
-
-struct Icon {
-    tx: Sender<Command>,
-    recording: bool,
-    /// It's in the panel's tray: the tray (its StatusNotifierWatcher) is there and took it.
-    shown: Arc<AtomicBool>,
-    /// Scrolling captures can be taken (on X11).
-    scroll: bool,
-}
-
-impl Icon {
-    fn item(label: &str, command: Command) -> MenuItem<Icon> {
-        let activate = Box::new(move |icon: &mut Icon| {
-            let _ = icon.tx.send(command);
-        });
-        StandardItem { label: label.into(), activate, ..Default::default() }.into()
-    }
-}
-
-impl ksni::Tray for Icon {
-    fn id(&self) -> String {
-        "rsnip".into()
-    }
-
-    fn title(&self) -> String {
-        if self.recording { "RSnip: recording" } else { "RSnip" }.into()
-    }
-
-    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        [22, 32, 48, 64]
-            .into_iter()
-            .map(|size| {
-                let mut bgra = crate::icon_art::render(size);
-                if self.recording {
-                    recording_dot(&mut bgra, size);
-                }
-                // ARGB, from the BGRA the art is drawn in.
-                let data = bgra.chunks_exact(4).flat_map(|p| [p[3], p[2], p[1], p[0]]).collect();
-                ksni::Icon { width: size, height: size, data }
-            })
-            .collect()
-    }
-
-    fn tool_tip(&self) -> ksni::ToolTip {
-        let description = if self.recording { "Recording. Click to stop" } else { "Click to take a screenshot or record" };
-        ksni::ToolTip { title: "RSnip".into(), description: description.into(), ..Default::default() }
-    }
-
-    fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.tx.send(if self.recording { Command::StopRecording } else { Command::CapturePanel });
-    }
-
-    fn menu(&self) -> Vec<MenuItem<Self>> {
-        let record = if self.recording {
-            vec![Icon::item("Stop recording", Command::StopRecording)]
-        } else {
-            let mut items = vec![Icon::item("Record screen or window…", Command::RecordScreen), Icon::item("Record an area…", Command::RecordArea)];
-            if self.scroll {
-                items.push(Icon::item("Scrolling capture…", Command::Capture(Capture { mode: screenshot::Mode::Scroll, delay: 0 })));
-            }
-            items
-        };
-        record
-            .into_iter()
-            .chain([
-                MenuItem::Separator,
-                Icon::item("Open library", Command::OpenLibrary),
-                Icon::item("Open screenshots folder", Command::OpenFolder),
-                Icon::item("Capture panel…", Command::CapturePanel),
-                Icon::item("Settings", Command::Settings),
-                MenuItem::Separator,
-                Icon::item("Quit RSnip", Command::Quit),
-            ])
-            .collect()
-    }
-
-    // ksni puts the icon in the tray again when it comes back.
-    fn watcher_online(&self) {
-        self.shown.store(true, Ordering::Relaxed);
-    }
-
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
-        self.shown.store(false, Ordering::Relaxed);
-        true
-    }
-}
-
-/// A red dot in the icon's corner while recording.
-fn recording_dot(bgra: &mut [u8], size: i32) {
-    let r = size as f32 * 0.22;
-    let c = size as f32 - r - 1.0;
-    for y in 0..size {
-        for x in 0..size {
-            let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
-            let alpha = (r - d + 0.5).clamp(0.0, 1.0);
-            if alpha > 0.0 {
-                let i = (y * size + x) as usize * 4;
-                for (k, v) in [0x30u8, 0x30, 0xE0, 0xFF].into_iter().enumerate() {
-                    bgra[i + k] = (bgra[i + k] as f32 * (1.0 - alpha) + v as f32 * alpha) as u8;
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -470,32 +371,5 @@ mod tests {
         for junk in ["junk", "capture", "capture scrolling", "capture region soon", "capture region 5 6"] {
             assert_eq!(Command::parse(junk), None, "{junk}");
         }
-    }
-
-    /// The menu's items, and what each asks for.
-    fn menu(recording: bool, scroll: bool) -> Vec<(String, Option<Command>)> {
-        let (tx, rx) = channel();
-        let mut icon = Icon { tx, recording, shown: Arc::new(AtomicBool::new(true)), scroll };
-        let items = ksni::Tray::menu(&icon);
-        items
-            .into_iter()
-            .filter_map(|item| match item {
-                MenuItem::Standard(item) => {
-                    (item.activate)(&mut icon);
-                    Some((item.label, rx.try_recv().ok()))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_menu_has_a_scrolling_capture_on_x11() {
-        let scroll = Command::Capture(Capture { mode: Mode::Scroll, delay: 0 });
-        let items = menu(false, true);
-        assert_eq!(items[..3], [("Record screen or window…".into(), Some(Command::RecordScreen)), ("Record an area…".into(), Some(Command::RecordArea)), ("Scrolling capture…".into(), Some(scroll))]);
-        assert!(!menu(false, false).iter().any(|(_, c)| *c == Some(scroll)), "not on Wayland");
-        assert_eq!(menu(true, true)[0], ("Stop recording".into(), Some(Command::StopRecording)));
-        assert!(!menu(true, true).iter().any(|(_, c)| *c == Some(scroll)), "not while recording");
     }
 }

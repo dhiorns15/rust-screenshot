@@ -2,8 +2,8 @@
 //! icon's menu): choose what to capture or record, change the options that matter for it, and
 //! press the big red button. On Windows it sits above the tray icon, in the corner by where it was
 //! clicked, until it's dragged somewhere else (by any empty part of it), and then opens where it
-//! was left; elsewhere the desktop places it. It closes on Esc or its ×, and when another window is
-//! clicked unless it's pinned to stay open.
+//! was left; on macOS just below the menu-bar icon; elsewhere the desktop places it. It closes on
+//! Esc or its ×, and when another window is clicked unless it's pinned to stay open.
 //!
 //! The switches are the same settings as in the Settings window, with the same rows (see
 //! `settings_rows`), and tell the running tray app to apply them. What's being captured, and which
@@ -110,7 +110,8 @@ pub fn run() {
         let corner = anchor.top_left(Vec2::new(WIDTH, HEIGHT) * anchor.scale) / anchor.scale;
         viewport = viewport.with_position(corner);
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    platform::launch_options(platform::Role::CapturePanel, &mut options);
     let launch = Launch::default();
     let asked = launch.clone();
     let _ = eframe::run_native(
@@ -118,9 +119,14 @@ pub fn run() {
         options,
         Box::new(move |cc| {
             // Its window is made, but not shown yet.
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             if let Some(window) = x11_window(cc) {
                 let _ = keep_off_the_taskbar(window);
+            }
+            // Above other windows on every Space (an accessory app's, so out of the Dock and ⌘Tab).
+            #[cfg(target_os = "macos")]
+            if let Some(window) = crate::mac::app::ns_window(cc) {
+                crate::mac::app::float(&window);
             }
             Ok(Box::new(CapturePanel::new(&cc.egui_ctx, env, anchor, asked)))
         }),
@@ -133,7 +139,7 @@ pub fn run() {
 }
 
 /// The panel's X11 window, when it has one (not on Wayland).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn x11_window(window: &impl raw_window_handle::HasWindowHandle) -> Option<u32> {
     use raw_window_handle::RawWindowHandle;
     match window.window_handle().ok()?.as_raw() {
@@ -148,7 +154,7 @@ pub(super) fn x11_window(window: &impl raw_window_handle::HasWindowHandle) -> Op
 /// window, which the desktop doesn't hear. A window that hasn't been shown yet has it said on it,
 /// for the desktop to read when it takes the window on; one that has must ask. Its type stays
 /// normal: GNOME gives a utility window no focus when it opens, and the panel closes on losing it.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn keep_off_the_taskbar(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, MapState, PropMode};
@@ -273,7 +279,7 @@ impl ImageSelection {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VideoSelection {
     Area,
-    /// A screen or window, picked in the desktop's own dialog (Linux).
+    /// A screen or window, picked in the desktop's own dialog (Linux) or macOS's picker.
     ScreenOrWindow,
 }
 
@@ -621,9 +627,11 @@ impl CapturePanel {
     fn image_switches(&mut self, ui: &mut Ui) {
         settings_rows::flag_row(ui, &self.env, options::OPEN_EDITOR, "Open in editor", "");
         settings_rows::flag_row(ui, &self.env, options::SAVE_TO_FOLDER, "Save to folder", "");
-        // On Linux the area is picked on a still of the screen.
-        if self.env.tray_app {
+        // Windows' overlay and macOS's picker have a magnifier; Linux's picker has none.
+        if self.env.tray_app || platform::MAGNIFIER {
             settings_rows::flag_row(ui, &self.env, options::SHOW_MAGNIFIER, "Magnifier", "");
+        }
+        if self.env.tray_app {
             settings_rows::flag_row(ui, &self.env, options::HIDE_WHILE_CAPTURING, "Hide RSnip while capturing", "");
         }
     }
@@ -675,6 +683,8 @@ impl CapturePanel {
     fn video_devices(&mut self, ui: &mut Ui) {
         let on = |flag: options::Flag| flag.read(|name| self.env.setting(name));
         let (sound, microphone) = (on(options::RECORD_SOUND), on(options::RECORD_MICROPHONE));
+        // macOS records what the Mac plays without choosing an output: there's only the switch.
+        let sound = sound && cfg!(not(target_os = "macos"));
         if sound || microphone {
             // Greyed out with the switches, for GIFs.
             let gif = on(options::RECORD_GIF);
@@ -880,6 +890,38 @@ mod tests {
         // Against the edge is fine; past it, it comes back on.
         assert_eq!(moved(0.0, 0.0).top_left(size), Pos2::ZERO);
         assert_eq!(moved(1800.0, 1000.0).top_left(size), Pos2::new(1920.0 - 650.0, 1040.0 - 240.0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opens_below_the_menu_bar_icon_on_its_display() {
+        use crate::mac::app::{panel_anchor, Screen};
+        let rect = |x: f32, y: f32, width: f32, height: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+        // A MacBook's display (33 point menu bar, Dock along the bottom) at two pixels a point, and
+        // one to the left and 200 points higher at one (25 point menu bar, no Dock).
+        let laptop = Screen { frame: rect(0.0, 0.0, 1512.0, 982.0), visible: rect(0.0, 33.0, 1512.0, 879.0), scale: 2.0 };
+        let left = Screen { frame: rect(-1920.0, -200.0, 1920.0, 1080.0), visible: rect(-1920.0, -175.0, 1920.0, 1055.0), scale: 1.0 };
+        let screens = [laptop, left];
+        // Its top left in points, as `run` and `fit` put it.
+        let size = Vec2::new(WIDTH, HEIGHT);
+        let place = |x: f32, y: f32, screens: &[Screen]| {
+            let (cursor, work, scale) = panel_anchor(Pos2::new(x, y), screens, WIDTH).expect("a display");
+            Anchor { cursor, work, scale, moved: false }.top_left(size * scale) / scale
+        };
+        assert_eq!(place(760.0, 33.0, &screens), Pos2::new(760.0 - WIDTH / 2.0, 33.0 + GAP), "centred under the icon, below the menu bar");
+        assert_eq!(place(1200.0, 33.0, &screens), Pos2::new(1512.0 - GAP - WIDTH, 33.0 + GAP), "kept off the right edge");
+        assert_eq!(place(100.0, 33.0, &screens), Pos2::new(GAP, 33.0 + GAP), "and the left");
+        assert_eq!(place(500.0, 600.0, &screens), Pos2::new(500.0 - WIDTH / 2.0, 33.0 + GAP), "under the pointer, still below the menu bar");
+        assert_eq!(place(-300.0, -175.0, &screens), Pos2::new(-GAP - WIDTH, -175.0 + GAP), "on the display the icon's on");
+        assert_eq!(place(-1800.0, -175.0, &screens), Pos2::new(-1920.0 + GAP, -175.0 + GAP));
+        assert_eq!(place(5000.0, 5000.0, &screens), place(5000.0, 33.0, &[laptop]), "off every display: the main one");
+        let dock_left = Screen { visible: rect(80.0, 33.0, 1432.0, 949.0), ..laptop };
+        assert_eq!(place(100.0, 33.0, &[dock_left]), Pos2::new(80.0 + GAP, 33.0 + GAP), "beside a Dock on the left");
+        assert_eq!(panel_anchor(Pos2::ZERO, &[], WIDTH), None, "no displays");
+        // It grows downwards as its content does.
+        let (cursor, work, scale) = panel_anchor(Pos2::new(760.0, 33.0), &screens, WIDTH).unwrap();
+        let taller = Anchor { cursor, work, scale, moved: false }.top_left(Vec2::new(WIDTH, 400.0) * scale) / scale;
+        assert_eq!(taller.y, 33.0 + GAP);
     }
 
     #[test]

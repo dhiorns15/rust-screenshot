@@ -167,6 +167,12 @@ pub fn dropped(kind: io::ErrorKind) -> bool {
 
 /// What an io error is about, looking through ones wrapped in others (TLS libraries do that).
 fn kind_of(e: &io::Error) -> io::ErrorKind {
+    // macOS says "invalid argument" of a socket set up after the other end has already closed it
+    // (a server that hangs up as soon as it accepts), where Linux and Windows say it was reset.
+    #[cfg(target_os = "macos")]
+    if e.raw_os_error() == Some(libc::EINVAL) {
+        return io::ErrorKind::ConnectionReset;
+    }
     e.get_ref().and_then(|inner| inner.downcast_ref::<io::Error>()).map_or(e.kind(), kind_of)
 }
 
@@ -281,6 +287,9 @@ pub fn content_type(path: &Path) -> &'static str {
         Some("gif") => "image/gif",
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
+        // macOS's own screen recordings, which only its library lists.
+        #[cfg(target_os = "macos")]
+        Some("mov") => "video/quicktime",
         _ => "application/octet-stream",
     }
 }
@@ -536,6 +545,9 @@ c"), "a'bc");
         // Wrapped in another error, as a TLS layer may.
         let wrapped = ureq::Error::Io(io::Error::other(io::Error::from(io::ErrorKind::ConnectionReset)));
         assert_eq!(explain("h:1", &wrapped), closed);
+        // macOS's word for a connection closed before it was set up.
+        #[cfg(target_os = "macos")]
+        assert_eq!(explain("h:1", &ureq::Error::Io(io::Error::from_raw_os_error(libc::EINVAL))), closed);
         assert_eq!(explain("h:1", &io(io::ErrorKind::ConnectionRefused)), "h:1 refused the connection: check the address and port, and that the server is running");
         let slow = "h:1 didn't answer in time: check that it's running and reachable from this computer";
         assert_eq!(explain("h:1", &io(io::ErrorKind::TimedOut)), slow);
@@ -566,6 +578,7 @@ c"), "a'bc");
         assert_eq!(content_type(Path::new("a.gif")), "image/gif");
         assert_eq!(content_type(Path::new("a.mp4")), "video/mp4");
         assert_eq!(content_type(Path::new("a.webm")), "video/webm");
+        assert_eq!(content_type(Path::new("Screen Recording.MOV")), if cfg!(target_os = "macos") { "video/quicktime" } else { "application/octet-stream" });
         assert_eq!(content_type(Path::new("a.rsnip")), "application/octet-stream");
         assert_eq!(content_type(Path::new("noextension")), "application/octet-stream");
     }
