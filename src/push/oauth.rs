@@ -54,7 +54,7 @@ impl Pkce {
     /// A new random verifier: 32 random bytes as 43 characters of base64url.
     pub fn new() -> Result<Pkce, String> {
         let mut bytes = [0u8; 32];
-        rustls::crypto::ring::default_provider().secure_random.fill(&mut bytes).map_err(|_| "This computer couldn't make a random number".to_owned())?;
+        super::crypto_provider().secure_random.fill(&mut bytes).map_err(|_| "This computer couldn't make a random number".to_owned())?;
         Ok(Pkce { verifier: base64url(&bytes) })
     }
 

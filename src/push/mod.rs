@@ -186,6 +186,15 @@ pub enum SignIn {
     ShowCode,
 }
 
+/// The cryptography under RSnip's TLS and its random numbers: rustls's *ring* provider, which is
+/// also what ureq and suppaftp are built with. rustls 0.23.48 deprecated it for having no
+/// post-quantum key exchange; its replacement (aws-lc-rs) would be a change of all three at once,
+/// so until that's done this is the one place that asks for it.
+#[allow(deprecated)]
+fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 fn default_port() -> u16 {
     22
 }

@@ -168,7 +168,7 @@ const CHANGED: &str = "not the certificate that was trusted";
 const UNTRUSTED: [&str; 6] = ["unknownissuer", "unknown issuer", "not valid for name", "notvalidforname", "expired", "causedasendentity"];
 
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(super::crypto_provider())
 }
 
 fn system_verifier() -> Result<rustls_platform_verifier::Verifier, String> {
