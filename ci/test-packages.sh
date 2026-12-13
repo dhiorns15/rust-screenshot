@@ -26,10 +26,17 @@ run() {
     docker run --rm -v "$PWD/target:/target:ro" "$1" sh -euxc "$2"
 }
 
+# apt leaves out a recommended package it can't install without a word, and the install's own
+# output isn't shown. So for each one that didn't come along, ask apt for it alone, which says why.
+left_out='for p in $(dpkg-deb -f /target/debian/'$deb' Recommends | sed "s/([^)]*)//g; s/|[^,]*//g; s/,/ /g"); do
+    dpkg -s $p >/dev/null 2>&1 || apt-get install -s $p || true
+done'
+
 # The oldest Ubuntu it's for (it's built there, for glibc 2.39) and the newest.
 for ubuntu in ubuntu:24.04 ubuntu:26.04; do
     run $ubuntu "apt-get update -qq
 apt-get install -y -qq -o APT::Install-Recommends=true /target/debian/$deb >/dev/null
+$left_out
 $works
 $h264"
 done
